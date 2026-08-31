@@ -476,3 +476,17 @@ The codebase is intentionally minimal — no ORM, no task queue library. Just as
 ## Documentation Rules
 
 When committing and pushing changes that meaningfully affect project structure or functionality, always update both `README.md` and `CLAUDE.md` in the same commit. "Meaningful" means: new features, changed architecture, new config options, new CLI commands, changed file purposes, or new known gotchas. Cosmetic changes (formatting, typos, internal refactors with no API change) do not require doc updates.
+
+## The documents, and when to open one
+
+`CLAUDE.md` is the only file guaranteed to be read at the start of a session, so
+it is the index. A document nothing points at does not get opened — see the
+breadcrumb rule in `~/.claude/CLAUDE.md`. `tests/test_doc_breadcrumbs.py` fails
+if this table drifts.
+
+| Document | Open it when |
+|---|---|
+| `docs/docker-install-notes.md` | Setting up or debugging the multi-agent backends. |
+| `docs/ui-design-principles.md` | Touching the fleet dashboard's UI. |
+
+`docs/archive/` is superseded. Do not act on it.
