@@ -18,7 +18,6 @@ from .constants import (
     TRUNCATE_OUTPUT_TAIL,
     TRUNCATE_SUMMARY,
     TRUNCATE_VERIFY_OUTPUT,
-    prlimit_args,
 )
 from .db import Database
 from .navigation import generate_navigation_context
@@ -91,37 +90,14 @@ async def run_agent(
     log_file = config.logs_dir / f"{task['id']}.jsonl"
 
     cmd = backend.build_command(prompt, model, worktree_path)
-
-    # Sandbox: wrap with sudo -u + prlimit when agent_user is configured
-    if config.agent_user:
-        # Inject backend-required env vars via --preserve-env if any
-        required_vars = backend.required_env_vars()
-        preserve_args: list[str] = []
-        if required_vars:
-            # Set the vars in current env so sudo can preserve them
-            for k, v in required_vars.items():
-                os.environ[k] = v
-            preserve_args = [f"--preserve-env={','.join(required_vars.keys())}"]
-        cmd = [
-            "sudo",
-            "-u",
-            config.agent_user,
-            *preserve_args,
-            "--",
-            *prlimit_args(),
-            *cmd,
-        ]
-        agent_env = None  # Let sudo reset env to target user's defaults
-    else:
-        agent_env = backend.build_env(dict(os.environ))
+    agent_env = backend.build_env(dict(os.environ))
 
     agent_name = backend.name
     log.info(
-        "Starting agent for task %d (agent=%s, model=%s, user=%s)",
+        "Starting agent for task %d (agent=%s, model=%s)",
         task["id"],
         agent_name,
         model,
-        config.agent_user or "self",
     )
     await db.add_log(task["id"], f"Starting agent={agent_name} with model={model}")
 
@@ -132,7 +108,7 @@ async def run_agent(
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
         limit=READLINE_LIMIT,
-        **({"env": agent_env} if agent_env is not None else {}),
+        env=agent_env,
     )
 
     await db.update_task(task["id"], agent_pid=proc.pid)
@@ -249,21 +225,10 @@ async def run_verify(
     log.info("Task #%d: running verify: %s", task_id, verify_command)
     await db.add_log(task_id, f"Running verify: {verify_command}")
 
-    # Run as agent user when sandboxing is configured, so target/ dirs
-    # are owned by the same user that runs the agent
-    cmd: list[str] = ["bash", "-c", verify_command]
-    if config and config.agent_user:
-        cmd = [
-            "sudo",
-            "-u",
-            config.agent_user,
-            "--",
-            *prlimit_args(),
-            *cmd,
-        ]
-
     proc = await asyncio.create_subprocess_exec(
-        *cmd,
+        "bash",
+        "-c",
+        verify_command,
         cwd=str(worktree_path),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,

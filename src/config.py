@@ -24,8 +24,6 @@ class Config:
     poll_interval_seconds: int = 30  # Issue polling interval
     allowed_git_hosts: tuple[str, ...] = ("github.com",)
 
-    agent_user: str | None = None  # Run agents as this user via sudo -u
-
     # GitHub Issues integration
     github_owner: str = ""
     max_ci_retries: int = 3
@@ -84,7 +82,6 @@ def load_config() -> Config:
         default_model=os.environ.get("BACKPORCHER_DEFAULT_MODEL", "sonnet"),
         task_timeout_seconds=int(os.environ.get("BACKPORCHER_TASK_TIMEOUT", "3600")),
         poll_interval_seconds=int(os.environ.get("BACKPORCHER_POLL_INTERVAL", "30")),
-        agent_user=os.environ.get("BACKPORCHER_AGENT_USER") or None,
         github_owner=os.environ.get("BACKPORCHER_GITHUB_OWNER", ""),
         max_ci_retries=int(os.environ.get("BACKPORCHER_MAX_CI_RETRIES", "3")),
         ci_check_interval_seconds=int(os.environ.get("BACKPORCHER_CI_CHECK_INTERVAL", "60")),

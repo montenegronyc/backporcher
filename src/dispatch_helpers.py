@@ -9,7 +9,6 @@ from pathlib import Path
 from .agent import run_agent
 from .config import Config
 from .constants import (
-    CREDENTIAL_FILE_MODE,
     TIMEOUT_COMMIT_PUSH,
 )
 from .db import Database
@@ -43,42 +42,6 @@ async def _mark_issue_failed(task: dict, db: Database, reason: str):
         issue_num,
         f"{reason}\n\nRe-add the `backporcher` label to retry.",
     )
-
-
-async def sync_agent_credentials(config: Config):
-    """Copy admin's Claude credentials to agent user if they're newer."""
-    if not config.agent_user:
-        return
-    admin_cred = Path.home() / ".claude" / ".credentials.json"
-    agent_cred = Path(f"/home/{config.agent_user}") / ".claude" / ".credentials.json"
-    if not admin_cred.exists():
-        return
-    # Use sudo stat to check agent cred mtime (file is 600 owned by agent user)
-    need_sync = True
-    rc, out, _ = await run_cmd("sudo", "stat", "-c", "%Y", str(agent_cred))
-    if rc == 0:
-        try:
-            agent_mtime = float(out.strip())
-            need_sync = admin_cred.stat().st_mtime > agent_mtime
-        except (ValueError, OSError):
-            pass
-
-    if need_sync:
-        log.info("Syncing Claude credentials to %s", config.agent_user)
-        rc, _, err = await run_cmd(
-            "sudo",
-            "install",
-            "-m",
-            f"{CREDENTIAL_FILE_MODE:o}",
-            "-o",
-            config.agent_user,
-            "-g",
-            "backporcher",
-            str(admin_cred),
-            str(agent_cred),
-        )
-        if rc != 0:
-            log.warning("Failed to sync credentials: %s", err.strip())
 
 
 async def _mark_issue_no_changes(task: dict, db: Database):

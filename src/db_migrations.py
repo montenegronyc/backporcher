@@ -11,6 +11,35 @@ from .db_schema import (
 )
 
 
+def _set_version(conn, version: int) -> None:
+    """Record *version* as THE schema version.
+
+    `INSERT OR REPLACE` never replaced anything here: `version` is the primary
+    key, so each migration added another row and the table accumulated one per
+    run. Harmless while readers take the maximum, fatal the moment a migration
+    tries `UPDATE schema_version SET version = ?` across several rows and hits
+    the uniqueness constraint. One row, always.
+    """
+    conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
+    conn.execute("DELETE FROM schema_version")
+    conn.execute("INSERT INTO schema_version (version) VALUES (?)", (version,))
+
+
+def _add_column(conn, table: str, column: str, decl: str) -> None:
+    """ALTER TABLE ... ADD COLUMN, tolerating a column that is already there.
+
+    A migration that cannot be re-run is a migration that strands a database
+    the first time anything after it fails: the DDL has already committed, so
+    the retry dies on `duplicate column name` forever. (It did. See
+    docs/solutions/migration-v9-not-idempotent.md.)
+    """
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    except sqlite3.OperationalError as e:
+        if "duplicate column name" not in str(e):
+            raise
+
+
 def _migrate_sync(conn):
     """Run schema migrations (sync, works for both sync and async via raw conn)."""
     version = _get_schema_version(conn)
@@ -87,8 +116,7 @@ CREATE TABLE IF NOT EXISTS repo_learnings (
 
 CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
 """)
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.commit()
         return
 
@@ -114,8 +142,7 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
         conn.execute("ALTER TABLE tasks_v2 RENAME TO tasks")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_repo_id ON tasks(repo_id)")
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.commit()
 
@@ -143,8 +170,7 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
         conn.execute("ALTER TABLE tasks_v3 RENAME TO tasks")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_repo_id ON tasks(repo_id)")
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.commit()
 
@@ -153,8 +179,7 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
             conn.execute("ALTER TABLE repos ADD COLUMN verify_command TEXT")
         except sqlite3.OperationalError:
             pass
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.commit()
 
     if version < 5:
@@ -167,8 +192,7 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
         except sqlite3.OperationalError:
             pass
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_priority ON tasks(priority)")
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.commit()
 
     if version < 6:
@@ -183,8 +207,7 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
                 updated_at TEXT DEFAULT (datetime('now'))
             )
         """)
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.commit()
 
     if version < 7:
@@ -211,8 +234,7 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_event ON metrics(event)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_metrics_created_at ON metrics(created_at)")
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.commit()
 
     if version < 8:
@@ -231,15 +253,13 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id)")
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)")
-        conn.execute("INSERT OR REPLACE INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
+        _set_version(conn, SCHEMA_VERSION)
         conn.commit()
 
     if version < 9:
-        cur = conn.cursor()
-        cur.execute("ALTER TABLE tasks ADD COLUMN agent TEXT NOT NULL DEFAULT 'claude'")
-        cur.execute("ALTER TABLE tasks ADD COLUMN agent_fallback_count INTEGER NOT NULL DEFAULT 0")
-        cur.execute("UPDATE schema_version SET version = 9")
+        _add_column(conn, "tasks", "agent", "TEXT NOT NULL DEFAULT 'claude'")
+        _add_column(conn, "tasks", "agent_fallback_count", "INTEGER NOT NULL DEFAULT 0")
+        _set_version(conn, 9)
         version = 9
         conn.commit()
 

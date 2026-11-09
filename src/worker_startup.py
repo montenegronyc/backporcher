@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
+import subprocess
+import zlib
 from pathlib import Path
 
 from .config import Config
+from .constants import TIMEOUT_PS_LOOKUP
 from .db import Database
-from .dispatcher import clone_or_fetch, detect_and_store_stack, sync_agent_credentials
+from .dispatcher import clone_or_fetch, detect_and_store_stack
 
 log = logging.getLogger("backporcher.worker")
 
@@ -44,11 +46,18 @@ def _get_container_id() -> str:
 
 
 def _get_proc_starttime(pid: int) -> str:
-    """Return the start time (in clock ticks since boot) for a process.
+    """Return an opaque start-time stamp for a process, or "" if unknown.
 
-    Field 22 of /proc/<pid>/stat is the process start time in clock ticks.
     Two processes with the same PID but different start times are different
-    processes (PID was recycled).  Returns "" on failure.
+    processes: the PID was recycled and the lock holding it is stale. The value
+    is only ever compared for equality, so its format does not matter as long as
+    it is stable for a given process.
+
+    On Linux this is field 22 of /proc/<pid>/stat. macOS has no /proc, so it
+    falls back to a checksum of `ps -o lstart=`, the process's start date. Both
+    are digit strings with no colon, because the PID file packs three fields
+    separated by colons. An empty string means "could not tell" — never treat
+    it as a match.
     """
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
@@ -60,7 +69,23 @@ def _get_proc_starttime(pid: int) -> str:
         # (fields 1=pid, 2=comm already consumed, so 22 - 3 = 19)
         return fields_after_comm[19]
     except (OSError, IndexError):
+        pass
+
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "lstart=", "-p", str(pid)],
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT_PS_LOOKUP,
+        )
+    except (OSError, subprocess.SubprocessError):
         return ""
+    if out.returncode != 0 or not out.stdout.strip():
+        return ""
+    # The PID file packs three fields as "pid:container:starttime", so the stamp
+    # must not contain a colon — and `lstart` is a date, colons and all. Hash it:
+    # the value is only ever compared for equality.
+    return str(zlib.crc32(out.stdout.strip().encode()))
 
 
 def acquire_pid_lock(config: Config) -> Path | None:
@@ -216,28 +241,6 @@ async def run_preflight(db: Database, config: Config) -> bool:
                 preflight_ok = False
     else:
         log.warning("No repos registered — nothing to sync")
-
-    # Check agent user can access repos
-    if config.agent_user:
-        proc = await asyncio.create_subprocess_exec(
-            "sudo",
-            "-u",
-            config.agent_user,
-            "test",
-            "-r",
-            str(config.repos_dir),
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        await proc.wait()
-        if proc.returncode != 0:
-            log.error("PREFLIGHT FAIL: %s cannot read %s", config.agent_user, config.repos_dir)
-            preflight_ok = False
-        else:
-            log.info("Preflight OK: agent user can access repos")
-
-        # Sync credentials if needed
-        await sync_agent_credentials(config)
 
     if not preflight_ok:
         log.error("Preflight checks failed — starting anyway but tasks may fail")

@@ -17,7 +17,6 @@ from .dispatch_helpers import _pick_fallback_agent as _pick_fallback_agent  # no
 from .dispatch_helpers import _pick_rate_limit_fallback as _pick_rate_limit_fallback  # noqa: F811
 from .dispatch_helpers import _pick_retry_model as _pick_retry_model  # noqa: F811
 from .dispatch_helpers import retry_with_ci_context as retry_with_ci_context  # noqa: F811
-from .dispatch_helpers import sync_agent_credentials as sync_agent_credentials  # noqa: F811
 
 # Re-exports from git_ops.py
 from .git_ops import cleanup_task_artifacts as cleanup_task_artifacts  # noqa: F811

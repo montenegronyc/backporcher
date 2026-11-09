@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from pathlib import Path
 
 from .config import Config
 from .constants import (
     MAX_PR_DIFF_CHARS,
-    SENSITIVE_ENV_VARS,
     TIMEOUT_COMMIT_PUSH,
     TIMEOUT_PR_CREATE,
     TIMEOUT_REVIEW_AGENT,
@@ -20,7 +18,7 @@ from .constants import (
     TRUNCATE_PROMPT_FOR_REVIEW,
     TRUNCATE_REVIEW_OUTPUT,
     TRUNCATE_SUMMARY,
-    prlimit_args,
+    clean_agent_env,
 )
 from .db import Database
 from .git_ops import run_cmd
@@ -113,25 +111,7 @@ async def run_review(
         review_prompt,
     ]
 
-    if config.agent_user:
-        cmd = [
-            "sudo",
-            "-u",
-            config.agent_user,
-            "--",
-            *prlimit_args(),
-            *cmd,
-        ]
-        agent_env = None
-    else:
-        _sensitive_vars = SENSITIVE_ENV_VARS | {
-            "CLAUDECODE",
-            "SSH_AUTH_SOCK",
-            "SSH_AGENT_PID",
-            "GIT_ASKPASS",
-            "GIT_CREDENTIALS",
-        }
-        agent_env = {k: v for k, v in os.environ.items() if k not in _sensitive_vars}
+    agent_env = clean_agent_env()
 
     log.info("Running coordinator review for task %d (PR #%d)", task["id"], pr_number)
 

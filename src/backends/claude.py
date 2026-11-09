@@ -55,7 +55,7 @@ class ClaudeBackend:
         variables removed.
 
         The stripping logic mirrors what agent.py does in the non-sandboxed
-        (no agent_user) code path.
+        code path.
         """
         strip = SENSITIVE_ENV_VARS | _CLAUDE_STRIP_VARS
         return {k: v for k, v in base_env.items() if k not in strip}

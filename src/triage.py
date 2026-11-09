@@ -5,11 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 
 from .config import Config
 from .constants import (
-    SENSITIVE_ENV_VARS,
     TIMEOUT_BATCH_ORCHESTRATION,
     TIMEOUT_CONFLICT_CHECK,
     TIMEOUT_TRIAGE_MODEL,
@@ -17,7 +15,7 @@ from .constants import (
     TRUNCATE_PROMPT_FOR_REVIEW,
     TRUNCATE_REASON,
     TRUNCATE_TRIAGE_BODY,
-    prlimit_args,
+    clean_agent_env,
 )
 from .prompts import (
     BATCH_ORCHESTRATE_PROMPT_TEMPLATE,
@@ -38,25 +36,7 @@ async def triage_issue(title: str, body: str, config: Config) -> tuple[str, str,
 
     cmd = ["claude", "-p", "--output-format", "text", "--model", "haiku", prompt]
 
-    if config.agent_user:
-        cmd = [
-            "sudo",
-            "-u",
-            config.agent_user,
-            "--",
-            *prlimit_args(),
-            *cmd,
-        ]
-        agent_env = None
-    else:
-        _sensitive_vars = SENSITIVE_ENV_VARS | {
-            "CLAUDECODE",
-            "SSH_AUTH_SOCK",
-            "SSH_AGENT_PID",
-            "GIT_ASKPASS",
-            "GIT_CREDENTIALS",
-        }
-        agent_env = {k: v for k, v in os.environ.items() if k not in _sensitive_vars}
+    agent_env = clean_agent_env()
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -178,25 +158,7 @@ async def orchestrate_batch(
 
     cmd = ["claude", "-p", "--output-format", "text", "--model", "haiku", prompt]
 
-    if config.agent_user:
-        cmd = [
-            "sudo",
-            "-u",
-            config.agent_user,
-            "--",
-            *prlimit_args(),
-            *cmd,
-        ]
-        agent_env = None
-    else:
-        _sensitive_vars = SENSITIVE_ENV_VARS | {
-            "CLAUDECODE",
-            "SSH_AUTH_SOCK",
-            "SSH_AGENT_PID",
-            "GIT_ASKPASS",
-            "GIT_CREDENTIALS",
-        }
-        agent_env = {k: v for k, v in os.environ.items() if k not in _sensitive_vars}
+    agent_env = clean_agent_env()
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,
@@ -320,25 +282,7 @@ async def check_task_conflict(
 
     cmd = ["claude", "-p", "--output-format", "text", "--model", "haiku", prompt]
 
-    if config.agent_user:
-        cmd = [
-            "sudo",
-            "-u",
-            config.agent_user,
-            "--",
-            *prlimit_args(),
-            *cmd,
-        ]
-        agent_env = None
-    else:
-        _sensitive_vars = SENSITIVE_ENV_VARS | {
-            "CLAUDECODE",
-            "SSH_AUTH_SOCK",
-            "SSH_AGENT_PID",
-            "GIT_ASKPASS",
-            "GIT_CREDENTIALS",
-        }
-        agent_env = {k: v for k, v in os.environ.items() if k not in _sensitive_vars}
+    agent_env = clean_agent_env()
 
     proc = await asyncio.create_subprocess_exec(
         *cmd,

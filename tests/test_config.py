@@ -17,7 +17,6 @@ class TestConfigDefaults:
         assert config.allowed_github_users == ()
         assert config.max_workers == 2
         assert config.default_model == "sonnet"
-        assert config.agent_user is None
 
 
 class TestConfigEnvVars:
@@ -55,13 +54,3 @@ class TestConfigEnvVars:
         with patch.dict(os.environ, {"BACKPORCHER_ALLOWED_USERS": " alice , bob "}):
             config = load_config()
         assert config.allowed_github_users == ("alice", "bob")
-
-    def test_agent_user(self):
-        with patch.dict(os.environ, {"BACKPORCHER_AGENT_USER": "backporcher-agent"}):
-            config = load_config()
-        assert config.agent_user == "backporcher-agent"
-
-    def test_agent_user_empty_is_none(self):
-        with patch.dict(os.environ, {"BACKPORCHER_AGENT_USER": ""}):
-            config = load_config()
-        assert config.agent_user is None

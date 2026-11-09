@@ -176,10 +176,6 @@ async def setup_worktree(
     await run_cmd("git", "config", "user.name", "Backporcher", cwd=worktree_path)
     await run_cmd("git", "config", "user.email", "backporcher@dispatch.local", cwd=worktree_path)
 
-    # Ensure worktree files are group-writable so agent user can modify them.
-    # core.sharedRepository=group only affects new git objects, not checked-out files.
-    await run_cmd("chmod", "-R", "g+w", str(worktree_path))
-
     return worktree_path
 
 
@@ -260,12 +256,3 @@ async def cleanup_task_artifacts(task: dict, db: Database):
             worktree_path=None,
             branch_name=None,
         )
-
-
-async def ensure_repo_permissions(repo_path: Path, config: Config):
-    """Set core.sharedRepository=group if agent_user is configured."""
-    if not config.agent_user:
-        return
-    rc, out, _ = await run_cmd("git", "config", "core.sharedRepository", cwd=repo_path)
-    if out.strip() not in ("group", "1"):
-        await run_cmd("git", "config", "core.sharedRepository", "group", cwd=repo_path)

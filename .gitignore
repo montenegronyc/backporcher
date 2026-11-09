@@ -10,3 +10,7 @@ build/
 .env
 backporcher.service
 backporcher-dashboard.service
+
+# macOS
+.DS_Store
+**/.DS_Store

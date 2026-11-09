@@ -21,13 +21,11 @@ from .dispatch_helpers import (
     _pick_rate_limit_fallback,
     _pick_retry_model,
     pick_retry_agent_and_model,
-    sync_agent_credentials,
 )
 from .git_ops import (
     _get_repo_lock,
     cleanup_task_artifacts,
     clone_or_fetch,
-    ensure_repo_permissions,
     make_branch_name,
     setup_worktree,
 )
@@ -63,7 +61,6 @@ async def dispatch_task(
         async with repo_lock:
             await db.add_log(task_id, "Fetching repository...")
             repo_path = await clone_or_fetch(repo, config)
-            await ensure_repo_permissions(repo_path, config)
             await detect_and_store_stack(repo, db)
 
             branch = make_branch_name(task_id, task["prompt"])
@@ -76,9 +73,6 @@ async def dispatch_task(
                 repo["default_branch"],
             )
             await db.update_task(task_id, worktree_path=str(worktree_path))
-
-        # Ensure agent credentials are fresh before launching
-        await sync_agent_credentials(config)
 
         # Resolve the backend for this task (fall back to default if unknown)
         task_agent = task.get("agent", config.default_agent)

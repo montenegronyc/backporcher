@@ -1,10 +1,11 @@
-"""Centralized constants — timeouts, process limits, truncation lengths."""
+"""Centralized constants — timeouts, truncation lengths, agent environment."""
 
 # --- Subprocess timeouts (seconds) ---
 
 TIMEOUT_GIT_CLONE = 300
 TIMEOUT_GIT_PUSH = 120
 TIMEOUT_GIT_FETCH = 30
+TIMEOUT_PS_LOOKUP = 5  # `ps` start-time lookup for the PID lock
 TIMEOUT_GH_COMMAND = 30  # default gh CLI timeout (also in github.py)
 TIMEOUT_GH_DIFF = 60
 TIMEOUT_NAVIGATION_MODEL = 60
@@ -15,11 +16,6 @@ TIMEOUT_BATCH_ORCHESTRATION = 90
 TIMEOUT_CONFLICT_CHECK = 30
 TIMEOUT_PR_CREATE = 60
 TIMEOUT_COMMIT_PUSH = 120
-
-# --- Process limits (prlimit) ---
-
-PRLIMIT_MAX_PROCESSES = 500
-PRLIMIT_MAX_FILE_SIZE = 2_147_483_648  # 2 GB
 
 # --- Output and truncation limits ---
 
@@ -47,7 +43,7 @@ NAV_MAX_FILES = 15
 NAV_MAX_SYMBOLS_PER_FILE = 5
 NAV_MAX_EDGES = 20
 
-# --- Agent sandbox ---
+# --- Agent environment ---
 
 # Environment variables stripped from agent subprocess (secrets that must not leak)
 SENSITIVE_ENV_VARS = frozenset(
@@ -63,19 +59,27 @@ SENSITIVE_ENV_VARS = frozenset(
     }
 )
 
-# Credential file permissions (octal)
-CREDENTIAL_FILE_MODE = 0o600
-
 # --- Diff limits ---
 
 MAX_PR_DIFF_CHARS = 15_000
 
 
-def prlimit_args() -> list[str]:
-    """Return the standard prlimit arguments for sandboxed agent subprocesses."""
-    return [
-        "prlimit",
-        f"--nproc={PRLIMIT_MAX_PROCESSES}",
-        f"--fsize={PRLIMIT_MAX_FILE_SIZE}",
-        "--",
-    ]
+# Variables stripped on top of SENSITIVE_ENV_VARS before launching any agent:
+# CLAUDECODE would make Claude Code think it is a nested session, and the git /
+# ssh credential helpers must not be reachable from agent code.
+AGENT_STRIP_VARS = SENSITIVE_ENV_VARS | frozenset(
+    {
+        "CLAUDECODE",
+        "SSH_AUTH_SOCK",
+        "SSH_AGENT_PID",
+        "GIT_ASKPASS",
+        "GIT_CREDENTIALS",
+    }
+)
+
+
+def clean_agent_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return *base_env* (default: os.environ) without secrets or agent-unsafe vars."""
+    import os  # noqa: PLC0415
+
+    return {k: v for k, v in (base_env if base_env is not None else os.environ).items() if k not in AGENT_STRIP_VARS}
