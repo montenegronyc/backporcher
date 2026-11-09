@@ -7,7 +7,7 @@ import pytest
 import pytest_asyncio
 
 from src.db import Database
-from src.db_schema import SCHEMA_V1, _get_schema_version
+from src.db_schema import SCHEMA_V1, SCHEMA_VERSION, _get_schema_version
 from src.db_sync import SyncDatabase
 
 # --- Helpers ---
@@ -49,7 +49,7 @@ class TestSchemaMigration:
 
         # Should be latest version
         cur = db.db.execute("SELECT version FROM schema_version")
-        assert cur.fetchone()[0] == 9
+        assert cur.fetchone()[0] == SCHEMA_VERSION
 
         # Should have all columns across all migrations
         cur = db.db.execute("PRAGMA table_info(tasks)")
@@ -88,7 +88,7 @@ class TestSchemaMigration:
 
         # Version upgraded to latest
         cur = db.db.execute("SELECT version FROM schema_version")
-        assert cur.fetchone()[0] == 9
+        assert cur.fetchone()[0] == SCHEMA_VERSION
 
         # Data preserved
         cur = db.db.execute("SELECT COUNT(*) FROM tasks")
@@ -128,7 +128,7 @@ class TestSchemaMigration:
         db.connect()
 
         cur = db.db.execute("SELECT version FROM schema_version")
-        assert cur.fetchone()[0] == 9
+        assert cur.fetchone()[0] == SCHEMA_VERSION
 
         cur = db.db.execute("SELECT COUNT(*) FROM tasks")
         assert cur.fetchone()[0] == 2

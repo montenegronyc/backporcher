@@ -6,6 +6,7 @@ from pathlib import Path
 from .db_schema import (
     SCHEMA_V2_TASKS,
     SCHEMA_V3_TASKS,
+    SCHEMA_V10_SHIFTS,
     SCHEMA_VERSION,
     _get_schema_version,
 )
@@ -116,6 +117,13 @@ CREATE TABLE IF NOT EXISTS repo_learnings (
 
 CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
 """)
+        # Tables introduced by a later migration must be created here too: this
+        # branch returns, so none of the `version < N` blocks below ever run for
+        # a fresh database. The fresh path and the migration path are two copies
+        # of one schema and they WILL diverge — v10's `shifts` table existed
+        # only on the migration path, so every new database was missing it.
+        # `test_migrations.py` compares the two paths' tables to catch the next one.
+        conn.executescript(SCHEMA_V10_SHIFTS)
         _set_version(conn, SCHEMA_VERSION)
         conn.commit()
         return
@@ -261,6 +269,12 @@ CREATE INDEX IF NOT EXISTS idx_repo_learnings_repo ON repo_learnings(repo_id);
         _add_column(conn, "tasks", "agent_fallback_count", "INTEGER NOT NULL DEFAULT 0")
         _set_version(conn, 9)
         version = 9
+        conn.commit()
+
+    if version < 10:
+        conn.executescript(SCHEMA_V10_SHIFTS)
+        _set_version(conn, 10)
+        version = 10
         conn.commit()
 
 

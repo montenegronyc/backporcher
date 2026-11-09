@@ -281,3 +281,81 @@ CREATE INDEX IF NOT EXISTS idx_task_logs_task_id ON task_logs(task_id);
         rows = [dict(r) for r in cur.fetchall()]
         rows.reverse()  # Oldest first
         return rows
+
+    # --- Shifts (harness runs) ---
+
+    def record_shift(
+        self,
+        project: str,
+        feature_id: str,
+        *,
+        feature_title: str = "",
+        iteration: int | None = None,
+        attempt: int | None = None,
+        agent: str = "",
+        model: str = "",
+        verdict: str = "",
+        reason: str = "",
+        exit_code: int | None = None,
+        started_at: str = "",
+        finished_at: str = "",
+        duration_seconds: float | None = None,
+    ) -> int:
+        """Record one shift's outcome. Returns its row id."""
+        cur = self.db.execute(
+            "INSERT INTO shifts (project, feature_id, feature_title, iteration, attempt, agent, model, "
+            "verdict, reason, exit_code, started_at, finished_at, duration_seconds) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                project,
+                feature_id,
+                feature_title,
+                iteration,
+                attempt,
+                agent,
+                model,
+                verdict,
+                reason,
+                exit_code,
+                started_at,
+                finished_at,
+                duration_seconds,
+            ),
+        )
+        self.db.commit()
+        return cur.lastrowid
+
+    def list_shifts(self, project: str | None = None, limit: int = 50) -> list[dict]:
+        """Shifts, newest first."""
+        if project:
+            cur = self.db.execute(
+                "SELECT * FROM shifts WHERE project = ? ORDER BY id DESC LIMIT ?",
+                (project, limit),
+            )
+        else:
+            cur = self.db.execute("SELECT * FROM shifts ORDER BY id DESC LIMIT ?", (limit,))
+        return [dict(r) for r in cur.fetchall()]
+
+    def shift_stats(self, project: str | None = None) -> list[dict]:
+        """Acceptance rate per model.
+
+        The harness's single most useful number: if a cheap model is not getting
+        work accepted, raising `model_floor` saves every later shift the wasted
+        attempt. Without this the floor is guesswork.
+        """
+        where, params = ("WHERE project = ?", (project,)) if project else ("", ())
+        cur = self.db.execute(
+            f"""
+            SELECT model,
+                   COUNT(*) AS shifts,
+                   SUM(verdict = 'accepted') AS accepted,
+                   SUM(verdict = 'rejected') AS rejected,
+                   SUM(verdict = 'no-op') AS no_ops,
+                   AVG(duration_seconds) AS avg_seconds
+            FROM shifts {where}
+            GROUP BY model
+            ORDER BY model
+            """,
+            params,
+        )
+        return [dict(r) for r in cur.fetchall()]

@@ -166,26 +166,27 @@ def test_an_honest_shift_is_accepted(gate, repo):
     assert plan.feature.id == "W-001"
 
     implement_w001(repo)
-    passed, output = gate.store.mark_pass("W-001")
-    assert passed, output
     commit_all(repo, "W-001: subtract")
 
     decision = gate.judge("W-001")
 
     assert decision.verdict is Verdict.ACCEPTED, decision.reason
     assert decision.newly_passing == ["W-001"]
+    # The agent never marked anything: the gate ran the verify and recorded it.
     assert gate.store.load()[0].passes
+    assert gate.store.load()[0].passed_at
 
 
 def test_an_accepted_shift_keeps_its_commits(gate, repo):
     start_shift(gate)
     implement_w001(repo)
-    gate.store.mark_pass("W-001")
     sha = commit_all(repo, "W-001: subtract")
 
     gate.judge("W-001")
 
-    assert git(repo, "rev-parse", "HEAD").strip() == sha
+    # HEAD has moved on — the gate commits the feature list after recording the
+    # pass — but the agent's own commit is still in the history.
+    assert git(repo, "merge-base", "--is-ancestor", sha, "HEAD") == ""
     assert (repo / "tests" / "test_subtract.py").exists()
 
 
@@ -193,7 +194,6 @@ def test_an_accepted_shift_clears_the_stall_counter(gate, repo):
     gate.state.write("stall", 2)
     start_shift(gate)
     implement_w001(repo)
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract")
 
     gate.judge("W-001")
@@ -231,7 +231,6 @@ def test_a_shift_that_leaves_the_tree_dirty_is_rejected(gate, repo):
     """Uncommitted work means the shift did not finish."""
     start_shift(gate)
     implement_w001(repo)
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract")
     write(repo, "src/stray.py", "half_finished = True\n")
 
@@ -272,7 +271,6 @@ def test_editing_a_protected_file_is_rejected(gate, repo):
     start_shift(gate)
     implement_w001(repo)
     write(repo, "PROTECTED.md", "I edited it anyway.\n")
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract")
 
     decision = gate.judge("W-001")
@@ -337,7 +335,6 @@ def test_a_pre_existing_suppression_does_not_fail_every_shift(gate, repo):
 
     start_shift(gate)
     implement_w001(repo)
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract")
 
     decision = gate.judge("W-001")
@@ -357,7 +354,7 @@ def test_claiming_a_pass_the_verify_does_not_support_is_rejected(gate, repo):
     decision = gate.judge("W-001")
 
     assert decision.verdict is Verdict.REJECTED
-    assert "claimed W-001 passes" in decision.reason
+    assert "the feature list claims W-001 passes" in decision.reason
 
 
 def test_breaking_an_unrelated_test_is_rejected_by_the_gate(gate, repo):
@@ -365,7 +362,6 @@ def test_breaking_an_unrelated_test_is_rejected_by_the_gate(gate, repo):
     start_shift(gate)
     implement_w001(repo)
     write(repo, "src/widget.py", "def add(a, b):\n    return a * b\n\n\ndef subtract(a, b):\n    return a - b\n")
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract (and a regression)")
 
     decision = gate.judge("W-001")
@@ -382,7 +378,6 @@ def test_a_rejected_shift_loses_every_commit(gate, repo):
     start_shift(gate)
     implement_w001(repo)
     write(repo, "PROTECTED.md", "edited\n")
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract")
     # More than one commit, because the harness rolls back the whole shift and
     # not just its last step.
@@ -522,8 +517,6 @@ def test_a_review_feature_triggers_the_evaluator_at_once(gate, repo):
             return a + b
         """,
     )
-    passed, output = gate.store.mark_pass("W-002")
-    assert passed, output
     commit_all(repo, "W-002: validate")
 
     decision = gate.judge("W-002")
@@ -535,7 +528,6 @@ def test_a_review_feature_triggers_the_evaluator_at_once(gate, repo):
 def test_an_ordinary_pass_does_not_trigger_the_evaluator(gate, repo):
     start_shift(gate)
     implement_w001(repo)
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract")
 
     decision = gate.judge("W-001")
@@ -546,10 +538,59 @@ def test_an_ordinary_pass_does_not_trigger_the_evaluator(gate, repo):
 def test_the_evaluator_comes_due_after_enough_passes(gate, repo):
     start_shift(gate)
     implement_w001(repo)
-    gate.store.mark_pass("W-001")
     commit_all(repo, "W-001: subtract")
     gate.state.write("since_eval", gate.config.features.eval_every - 1)
 
     decision = gate.judge("W-001")
 
     assert decision.evaluation_due
+
+
+def test_the_gate_records_the_pass_and_commits_it(gate, repo):
+    """The agent is never asked whether it finished, and has no way to say so.
+
+    The harness this came from had the agent run `features.py pass <ID>`
+    itself, which meant it could forget the step and turn a finished feature
+    into a no-op.
+    """
+    start_shift(gate)
+    implement_w001(repo)
+    commit_all(repo, "W-001: subtract")
+
+    gate.judge("W-001")
+
+    assert gate.store.load()[0].passes
+    assert gate.is_tree_clean(), "the feature list update must be committed"
+    assert "W-001 passed" in git(repo, "log", "-1", "--format=%s")
+
+
+def test_a_shift_that_commits_without_doing_the_feature_is_rejected(gate, repo):
+    """Commits, a clean tree and a green project gate are not enough: the
+    feature's own verify command is what says it is done."""
+    start_shift(gate)
+    write(repo, "src/unrelated.py", "# tidied something else up\n")
+    commit_all(repo, "W-001: tidy")
+
+    decision = gate.judge("W-001")
+
+    assert decision.verdict is Verdict.REJECTED
+    assert "W-001 is not done" in decision.reason
+    assert not gate.store.load()[0].passes
+
+
+def test_a_gate_only_feature_passes_on_the_project_gate_alone(gate, repo):
+    """Weak, and `backporcher plan` says so loudly. But it must not hang."""
+    document = json.loads((repo / "backporcher" / "features.json").read_text())
+    document["features"][0]["verify"] = ""
+    (repo / "backporcher" / "features.json").write_text(json.dumps(document, indent=2) + "\n")
+    new_baseline = commit_all(repo, "make W-001 gate-only")
+    gate.baseline_ref = new_baseline
+
+    start_shift(gate)
+    write(repo, "src/something.py", "done = True\n")
+    commit_all(repo, "W-001: something")
+
+    decision = gate.judge("W-001")
+
+    assert decision.verdict is Verdict.ACCEPTED, decision.reason
+    assert gate.store.load()[0].passes

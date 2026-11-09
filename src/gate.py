@@ -5,8 +5,12 @@ good. A shift's commits survive only if, in this order:
 
 1. The shift actually committed something and left the tree clean.
 2. The integrity check passes — it satisfied the spec rather than editing it.
-3. Every pass it newly claimed is re-verified here, by us, from the spec's own
-   verify command. The agent's say-so is not evidence.
+3. The feature's own verify command passes, run here, by us. The agent is never
+   asked whether it finished and has no way to record a pass: the gate runs the
+   verify and records the result. The harness this came from had the agent run
+   `features.py pass <ID>` itself, which meant an agent could forget the step
+   and turn a finished feature into a no-op. Taking it away removes the whole
+   failure class and leaves less for the prompt to ask for.
 4. The repo-wide gate from `backporcher.toml` is green: build, test, lint.
 
 Anything else and every commit from the shift is discarded and the reason is
@@ -22,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -33,6 +38,12 @@ from .project_config import ProjectConfig
 from .run_state import ROLE_CODER, RunState
 
 log = logging.getLogger("backporcher.gate")
+
+
+def _timestamp() -> str:
+    """The same shape FeatureStore.mark_pass writes, so the two agree."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S%z")
+
 
 #: A whole gate run — a build, a test suite and a linter — on a real project.
 #: The harness's Swift gate took several minutes; this is the ceiling before we
@@ -55,6 +66,10 @@ class Verdict(str, Enum):
     ACCEPTED = "accepted"
     REJECTED = "rejected"
     NO_OP = "no-op"
+    #: The agent said the feature could not be done as specified. Not a
+    #: failure: noticing that the spec is wrong is the outcome worth having,
+    #: and it does not count towards the stall limit.
+    BLOCKED = "blocked"
 
 
 class NextStep(str, Enum):
@@ -152,6 +167,19 @@ class Gate:
         self._git("reset", "--hard", "--quiet", start)
         self._git("clean", "-fdq")
 
+    def commit_feature_list(self, message: str) -> None:
+        """Commit the feature list, if it changed.
+
+        Every path that writes to it must come through here. A pass recorded, a
+        feature auto-blocked, a feature the agent set aside — each one edits a
+        tracked file, and an uncommitted edit makes the next `begin()` see a
+        dirty tree and stop the run.
+        """
+        self._git("add", self.config.features.file)
+        if self._git("diff", "--cached", "--quiet").returncode != 0:
+            suffix = f": {message}" if message else ""
+            self._git("commit", "-q", "-m", f"backporcher{suffix}" if message else "backporcher: feature list")
+
     def _save_rejected_diff(self, iteration: int, feature_id: str) -> Path | None:
         """Keep the thrown-away diff. It is about to stop existing in git."""
         start = self.state.start_sha
@@ -243,6 +271,7 @@ class Gate:
 
     def judge(self, feature_id: str) -> GateDecision:
         """Accept the shift's commits, or discard them and say why."""
+        feature = self.store.find(self.store.load(), feature_id)
         iteration = self.state.next_iteration()
         model = self.state.model
         start = self.state.start_sha
@@ -261,10 +290,11 @@ class Gate:
                 stall=stall,
             )
 
-        reason = self._find_reason(feature_id)
+        reason = self._find_reason(feature)
         if reason:
             return self._reject(feature_id, iteration, model, reason)
 
+        self._record_pass(feature)
         newly_passing = sorted(self.store.passed_ids() - self.state.passed_before())
         self.state.clear_stall()
         self.state.add_since_eval(len(newly_passing))
@@ -277,7 +307,7 @@ class Gate:
             evaluation_due=self._evaluation_due(newly_passing),
         )
 
-    def _find_reason(self, feature_id: str) -> str:
+    def _find_reason(self, feature: Feature) -> str:
         """The first reason to reject this shift, or "" to accept it.
 
         Ordered cheapest-first, and deliberately short-circuiting: once the
@@ -292,20 +322,29 @@ class Gate:
         if not report.ok:
             return f"integrity: {report}"
 
-        # Re-verify every pass the shift claimed. This is the step that makes
-        # "claiming done does not make it done" true rather than aspirational.
+        # Defence in depth: the agent has no route to `passes` — the guard
+        # refuses hand-edits of the feature list — so this set should be empty.
+        # If anything got through, re-run it rather than trust it.
         claimed = self.store.passed_ids() - self.state.passed_before()
-        features = {f.id: f for f in self.store.load()}
+        known = {f.id: f for f in self.store.load()}
         for claimed_id in sorted(claimed):
-            feature = features.get(claimed_id)
-            if feature is None or feature.is_gate_only:
-                # Nothing of its own to re-run; the repo-wide gate below is its
-                # only judge, and `plan` has already said so loudly.
+            claimed_feature = known.get(claimed_id)
+            if claimed_feature is None or claimed_feature.is_gate_only:
                 continue
+            passed, output = self.store.run_verify(claimed_feature)
+            if not passed:
+                return (
+                    f"the feature list claims {claimed_id} passes, but re-running its verify here "
+                    f"failed:\n{output[-REASON_OUTPUT_CHARS:]}"
+                )
+
+        # Did this shift actually do its feature? The one question the agent is
+        # never asked.
+        if not feature.is_gate_only:
             passed, output = self.store.run_verify(feature)
             if not passed:
                 return (
-                    f"claimed {claimed_id} passes, but re-running its verify here failed:\n"
+                    f"{feature.id} is not done: its verify command (`{feature.verify}`) still fails:\n"
                     f"{output[-REASON_OUTPUT_CHARS:]}"
                 )
 
@@ -318,11 +357,40 @@ class Gate:
 
         return ""
 
+    def _record_pass(self, feature: Feature) -> None:
+        """Mark the feature passing and commit the feature list.
+
+        The agent cannot do this, so the harness does it on the agent's behalf,
+        after proving it. For a gate-only feature there is nothing to prove
+        beyond the project gate having passed — which is exactly as weak as
+        `backporcher plan` says it is.
+        """
+        if feature.passes:
+            return
+        if feature.is_gate_only:
+            features = self.store.load()
+            target = self.store.find(features, feature.id)
+            target.passes = True
+            target.passed_at = _timestamp()
+            self.store.save(features)
+        else:
+            passed, _ = self.store.mark_pass(feature.id)
+            if not passed:
+                # Cannot happen: _find_reason just ran the same command green.
+                log.error("%s verified green and then failed on marking", feature.id)
+                return
+
+        self.commit_feature_list(f"{feature.id} passed")
+
     def _reject(self, feature_id: str, iteration: int, model: str, reason: str) -> GateDecision:
         """Keep the diff, undo the work, record why, count the stall."""
         self._save_rejected_diff(iteration, feature_id)
         self.rollback()
         blocked = self.store.record_failure(feature_id, reason)
+        # The rollback left the tree at the baseline; recording the failure may
+        # then have blocked the feature, which edits the feature list. Commit it
+        # or the next `begin()` finds a dirty tree and stops the whole run.
+        self.commit_feature_list(f"{feature_id} auto-blocked after repeated rejections" if blocked else "")
         stall = self.state.record_stall()
         return GateDecision(
             verdict=Verdict.REJECTED,

@@ -2,7 +2,7 @@
 
 import sqlite3
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS repos (
@@ -123,3 +123,30 @@ def _get_schema_version(conn) -> int:
         # No schema_version table -- check if tasks table exists (v1)
         cur = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'")
         return 1 if cur.fetchone() else 0
+
+
+# A harness run's shift history. One row per shift: which feature, which model,
+# what the gate decided, how long the agent took. `features.json` owns whether a
+# feature passes; this owns what it cost to get there, which is the question
+# `backporcher status` and `backporcher stats` answer.
+SCHEMA_V10_SHIFTS = """
+CREATE TABLE IF NOT EXISTS shifts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    feature_id TEXT NOT NULL,
+    feature_title TEXT,
+    iteration INTEGER,
+    attempt INTEGER,
+    agent TEXT,
+    model TEXT,
+    verdict TEXT,
+    reason TEXT,
+    exit_code INTEGER,
+    started_at TEXT,
+    finished_at TEXT,
+    duration_seconds REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_shifts_project ON shifts(project);
+CREATE INDEX IF NOT EXISTS idx_shifts_feature ON shifts(project, feature_id);
+"""

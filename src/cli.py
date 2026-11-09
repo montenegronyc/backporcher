@@ -15,6 +15,7 @@ from .cli_control import (
 )
 from .cli_plan import cmd_plan
 from .cli_repo import cmd_repo_add, cmd_repo_learnings, cmd_repo_list, cmd_repo_verify
+from .cli_run import cmd_block, cmd_reopen, cmd_run, cmd_unblock
 from .cli_stats import cmd_stats
 from .cli_tasks import cmd_cancel, cmd_cleanup, cmd_fleet, cmd_status
 
@@ -55,6 +56,35 @@ def main():
     plan_parser.add_argument("--show", action="store_true", help="Show the current list instead of writing one")
     plan_parser.add_argument("--from-issues", metavar="OWNER/REPO", help="Populate from labelled GitHub issues")
     plan_parser.add_argument("--force", action="store_true", help="Overwrite an existing feature list")
+
+    # run
+    run_parser = sub.add_parser("run", help="Run the orchestrator loop over the feature list")
+    run_parser.add_argument("--repo", help="Repo root (default: search upward for backporcher.toml)")
+    run_parser.add_argument("--once", action="store_true", help="Run a single shift and stop")
+    run_parser.add_argument("--max-iterations", type=int, help="Stop after this many shifts")
+    run_parser.add_argument("--parallel", type=int, help="Concurrent agents (not implemented yet)")
+    run_parser.add_argument(
+        "--skip-baseline-gate",
+        action="store_true",
+        help="Do not run the gate on the baseline first (only if you know HEAD is green)",
+    )
+    run_parser.add_argument(
+        "--allow-any-branch",
+        action="store_true",
+        help="Permit running on main/master, where a rollback would discard your own work",
+    )
+    run_parser.add_argument("--no-caffeinate", action="store_true", help="Do not keep the machine awake for the run")
+
+    # feature-level commands
+    for name, help_text in (
+        ("reopen", "Put a passing feature back on the list (the evaluator uses this)"),
+        ("unblock", "Return a blocked feature to the queue and refund its attempts"),
+        ("block", "Set a feature aside until a human decides something"),
+    ):
+        feature_parser = sub.add_parser(name, help=help_text)
+        feature_parser.add_argument("feature_id", help="Feature ID, e.g. WIDGET-001")
+        feature_parser.add_argument("reason", nargs="*", help="Why")
+        feature_parser.add_argument("--repo", help="Repo root")
 
     # fleet
     sub.add_parser("fleet", help="Active work overview")
@@ -125,6 +155,14 @@ def main():
             repo_parser.print_help()
     elif args.command == "plan":
         cmd_plan(args)
+    elif args.command == "run":
+        cmd_run(args)
+    elif args.command == "reopen":
+        cmd_reopen(args)
+    elif args.command == "unblock":
+        cmd_unblock(args)
+    elif args.command == "block":
+        cmd_block(args)
     elif args.command == "fleet":
         cmd_fleet(args)
     elif args.command == "status":
