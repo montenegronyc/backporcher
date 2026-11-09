@@ -1,274 +1,267 @@
 # Backporcher
 
-![Backporcher Demo](backporcher_demo_v02.gif)
-
-A fully autonomous software engineering pipeline. Label a GitHub issue with `backporcher`, and in ~20 minutes you get a merged PR with tests passing and the issue closed. A real-time web dashboard lets you manage the fleet: approve or hold tasks before merge, pause/resume the dispatch queue, re-run failed agents, and monitor every stage of the pipeline from triage to merge.
-
-Built in early 2026. 100% auto-merge rate on its first production run (15 PRs, zero manual interventions). This mirrors the agent orchestration architectures emerging from Anthropic's Claude Code and Augment's multi-agent systems, but as a standalone, open-source daemon you can run on your own infra.
-
-## What makes it different
-
-Most "AI coding" tools are glorified autocomplete. Backporcher is an **end-to-end pipeline**: it triages, plans dependencies, dispatches sandboxed agents, reviews their work with a coordinator agent, retries CI failures with error context, and merges, all autonomously.
-
-The key insight: treat agents like junior developers. Give them isolated worktrees, review their PRs, and let CI be the final gate. But unlike junior developers, give them a **code-aware navigation map** so they don't waste time exploring the codebase, and feed them **learnings from every past success and failure** in that repo so they get better over time. No magic, just good engineering around `claude -p`.
-
-## The Pipeline
-
-```
-GitHub Issue (label: backporcher)
-  → Haiku triages complexity (sonnet vs opus)
-    → Batch orchestrator assigns priorities + dependency chains
-      → Sonnet queries code graph → navigation map of relevant files/symbols
-        → Sandboxed claude -p in git worktree (with stack info + learnings + navigation map)
-          → Build verification (optional, per-repo)
-            → PR created
-              → Code graph builds blast radius (Tree-sitter + dependency BFS)
-                → Coordinator reviews diff + impacted code for bugs, conflicts, scope
-                → CI monitor (auto-retries up to 3x with error context)
-                  → Orchestrator mode: hold for approval -or- auto-merge
-                    → Issue closed
-```
-
-For 2+ issues in the same repo, a single Haiku call batch-orchestrates all of them, assigning models, priorities, and identifying which issues must be serialized (e.g., both touching the same component).
-
-## Orchestrator Mode
-
-Backporcher defaults to **review-merge** mode: everything is automatic except the final merge to main, which requires `backporcher approve <id>` or a click on the web dashboard. This gives you full visibility and a kill switch without slowing down the pipeline.
-
-Three modes via `BACKPORCHER_APPROVAL_MODE`:
-- **`full-auto`**: hands-off, merge on CI pass (the original behavior)
-- **`review-merge`**: pause before merge, approve via CLI or dashboard (default)
-- **`review-all`**: pause before dispatch AND before merge
-
-Pre-dispatch conflict detection (powered by Haiku, ~$0.001/call) automatically serializes tasks that would touch overlapping files. Global pause/resume lets you freeze the queue without stopping in-flight work.
-
-## Quick Start
+An autonomous build harness. You write down what "done" means, feature by
+feature, and it runs coding agents against that list until the list is finished
+— judged by your real build, your real tests and your real linter, never by a
+model's opinion of its own work.
 
 ```bash
-# Install
-pip install -e .
-
-# Register a repo
-backporcher repo add https://github.com/owner/repo
-
-# Optional: set build verification
-backporcher repo verify myrepo "npm test"
-
-# Set up sandbox user (one-time, requires root)
-sudo bash scripts/setup-sandbox.sh
-
-# Generate local service files from templates
-./scripts/configure.sh
-
-# Install systemd units
-sudo cp backporcher.service backporcher-dashboard.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now backporcher
-# Optional: enable dashboard (requires BACKPORCHER_DASHBOARD_PASSWORD in service file)
-sudo systemctl enable --now backporcher-dashboard
-
-# Create an issue to test
-gh issue create --repo owner/repo \
-  --title "Add a health check endpoint" \
-  --body "Add GET /health returning 200 OK" \
-  --label backporcher
-
-# Watch it work
-backporcher fleet
-journalctl -u backporcher -f
+backporcher plan          # write the feature list
+backporcher run           # work through it
+backporcher status        # what each shift cost
 ```
+
+## Why the judge matters
+
+Backporcher started as a GitHub-issue dispatcher whose reviewer was an LLM
+reading a diff and deciding whether it was good. An LLM asked "is this done?"
+says yes.
+
+It was rebuilt around the methodology of a separate harness that completed 57 of
+58 features over one weekend on a real Swift/Rust codebase with zero false
+positives. The difference was not a better model or a better prompt. It was that
+the judge was a shell script:
+
+- The agent cannot record its own result. It has no route to the pass flag and
+  is never asked whether it finished. The harness runs the feature's verify
+  command itself.
+- A shift that fails anything — the feature's verify, the project gate, an
+  integrity check — has **every one of its commits discarded**, and the reason
+  is handed to the next shift.
+- The next shift runs on a stronger model. A wrong difficulty guess costs one
+  shift, not the feature.
+
+## How a shift works
+
+```
+backporcher run
+  │
+  ├─ preflight: feature list parses, tree clean, not on main,
+  │             and the project gate is GREEN on the baseline
+  │
+  └─ loop:
+       pick the first feature whose dependencies have passed
+       choose its model (difficulty + one tier per failed attempt)
+         │
+         └─ ONE agent, ONE feature, in a sandboxed Claude Code session
+            with a PreToolUse guard installed
+                │
+                └─ the gate decides:
+                     1. did it commit, and leave the tree clean?
+                     2. integrity — did it satisfy the spec, or edit it?
+                     3. does the feature's verify command pass, run by us?
+                     4. is the project gate green — build, test, lint?
+                   │
+                   ├─ all four → record the pass, commit, continue
+                   └─ any one  → keep the diff, discard every commit,
+                                 record why, escalate the model, retry
+       every N passing features, an adversarial evaluator asks whether
+       the tests actually test anything, and may reopen a feature
+```
+
+## The feature list
+
+`backporcher/features.json` is the definition of done. It is committed, so it is
+reviewable and diffable, and it is also the record of what passed.
+
+```json
+{
+  "id": "ENC-001",
+  "title": "23.976 to 25 conversion preserves duration",
+  "difficulty": "standard",
+  "behavior": "Converting a 10s 23.976fps clip to 25fps yields an output whose ffprobe duration is within one frame of 10s and whose r_frame_rate is 25/1.",
+  "verify": "scripts/t.sh FrameRateTests/test_23976_to_25_duration",
+  "depends_on": [],
+  "review": false
+}
+```
+
+Three rules decide whether a list is any good, and `backporcher plan` prints
+them into the skeleton it writes:
+
+1. **`behavior` names a measured outcome, not an implementation.** "ffprobe
+   reports `r_frame_rate` 25/1", not "add a FrameResampler class".
+2. **`verify` fails today.** The test it names usually does not exist yet — the
+   agent writes it. A verify that already passes proves nothing, and a test
+   filter matching zero tests "passes" vacuously, so prefer a runner that fails
+   when nothing matched.
+3. **One feature is one shift.** If the behavior needs the word "and", split it.
+
+`difficulty` picks the starting model — `trivial`→haiku, `standard`→sonnet,
+`hard`→opus — and each rejection escalates one tier. Set `review: true` where a
+green test could still hide a serious bug (FFI boundaries, crash recovery);
+those start at the top tier and trigger the evaluator immediately.
+
+## Configuration
+
+`backporcher.toml` in the repo configures the **repo**. Environment variables
+configure the **machine**. Nothing is read from both.
+
+```toml
+[project]
+name = "my-project"
+
+[gate]                       # every command must exit 0
+build = ["cargo build"]
+test  = ["cargo test", "scripts/test-clean.sh"]
+lint  = ["swiftlint lint --strict --quiet", "cargo clippy -- -D warnings"]
+
+[guard]                      # what an agent may not touch or write
+protected = ["CLAUDE.md", ".swiftlint.yml", "TestPlans/"]
+no_cheats = ["XCTSkip", "swiftlint:disable", "#[ignore]", "allow(clippy"]
+
+[agents]
+default_backend = "claude"
+model_floor = "haiku"        # raise to opt out of a model that is not earning its shifts
+model_ceil  = "opus"
+max_parallel = 1
+
+[features]
+file = "backporcher/features.json"
+max_attempts = 3             # then the feature is blocked for a human
+eval_every = 8               # passing features between evaluator runs
+stall_max = 4                # iterations without progress before stopping
+```
+
+`backporcher.toml` and `.github/` are protected whatever `[guard].protected`
+says. An agent that can edit the gate commands can pass every check without
+writing any code.
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `BACKPORCHER_BASE_DIR` | `~/backporcher` | Database and logs |
+| `BACKPORCHER_TASK_TIMEOUT` | `3600` | Per-shift agent timeout |
+| `BACKPORCHER_WEBHOOK_URL` | (none) | Slack/Discord-compatible notifications |
+| `BACKPORCHER_WEBHOOK_EVENTS` | `hold,failed` | `hold` = a feature blocked, `failed` = the run stopped |
+| `BACKPORCHER_ALLOWED_USERS` | (required for `--from-issues`) | Issue-author allowlist |
+
+## Getting started
+
+```bash
+pip install -e .
+```
+
+Then, in the repo you want built:
+
+```bash
+# 1. Describe how to build and test it, and what agents must not touch.
+#    (Write backporcher.toml by hand for now — `backporcher init` is not built yet.)
+
+# 2. Write the feature list, then edit it. This is the part that decides
+#    whether the run is any good.
+backporcher plan
+backporcher plan --show
+
+# 3. Work on a dedicated branch. A rejected shift is rolled back hard, so
+#    never run this where you keep uncommitted work.
+git worktree add ../my-project-run -b backporcher/run
+cd ../my-project-run
+
+# 4. Go.
+backporcher run
+```
+
+`run` refuses to start unless the project gate is already green — from a red
+baseline the first shift is rejected for breakage it did not cause, and so is
+every shift after it.
+
+To work from GitHub issues instead of a hand-written list:
+
+```bash
+backporcher plan --from-issues owner/repo    # labelled `backporcher`
+```
+
+Those features arrive **gate-only**: an issue's prose cannot become a test
+command, so `verify` is empty and the project gate is their only judge. It will
+catch a regression; it cannot tell whether the feature was built. Filling in a
+`verify` per feature is the single biggest improvement available to such a list.
 
 ## CLI
 
 ```bash
-backporcher fleet              # Live dashboard: what's running, queued, reviewing
-backporcher status <id>        # Task detail with logs
-backporcher approve <id>       # Approve a held task (merge or dispatch)
-backporcher hold <id>          # Manually hold any task
-backporcher release <id>       # Release a user hold
-backporcher pause              # Freeze the dispatch queue
-backporcher resume             # Unfreeze
-backporcher cancel <id>        # Kill agent, cancel task, restore labels
-backporcher cleanup            # Remove worktrees for finished tasks
-backporcher stats              # Pipeline performance stats
-backporcher repo add <url>     # Register a GitHub repo
-backporcher repo list          # List registered repos
-backporcher repo verify <n> <cmd>  # Set build verification command
-backporcher repo learnings <name> # Show recorded learnings for a repo
-backporcher worker             # Run daemon foreground
+backporcher plan                     # write a feature-list skeleton
+backporcher plan --show              # counts, what runs next, what is blocked
+backporcher plan --from-issues O/R   # populate from labelled GitHub issues
+
+backporcher run                      # the orchestrator loop
+backporcher run --once               # a single shift
+backporcher run --max-iterations 10
+backporcher run --skip-baseline-gate # only if you know HEAD is green
+
+backporcher status                   # shift history: feature, verdict, model, duration
+backporcher status <task_id>         # one task in full, with its log
+backporcher stats                    # pipeline performance
+
+backporcher block   <ID> "<reason>"  # set a feature aside
+backporcher unblock <ID> "<reason>"  # return it to the queue, attempts refunded
+backporcher reopen  <ID> "<reason>"  # undo a pass (what the evaluator calls)
 ```
 
-## Web Dashboard
+When a feature exhausts its attempts it is blocked and the run says so. The fix
+is almost always to clarify the `behavior`, then `backporcher unblock`.
 
-Real-time orchestration dashboard with SSE updates every 5 seconds. Enable by setting `BACKPORCHER_DASHBOARD_PASSWORD`.
+## What the agent cannot do
 
-- **Fleet overview**: every task's status, repo, model, elapsed time, and current pipeline stage
-- **Agent visualizer**: animated orbs showing which agents (coordinator, orchestrator, workers) are active
-- **Task control**: approve, hold, reject, re-queue, or escalate individual tasks inline
-- **Dispatch on demand**: run a single task immediately without waiting for the poller
-- **Edit in flight**: rewrite a task's prompt, switch its model, or change priority before dispatch
-- **Pipeline metrics**: merged count, success rate, average time-to-merge, retry rate
-- **Global pause/resume**: freeze the dispatch queue while in-flight work finishes
-- **Task detail panel**: full timeline with logs, review summary, PR link, and error context
+Two layers, which fail differently and are both needed.
+
+A **PreToolUse guard** runs inside the agent's session and refuses the edit as
+it happens, with a message saying what to do instead. It can be bypassed — a
+shell heredoc, a tool whose shape no rule matches — and that is accepted,
+because it buys a *useful* failure: the agent is told "that file is protected,
+block the feature instead" while it can still act on it.
+
+An **integrity check** runs afterwards against git and cannot be bypassed. It
+rejects a shift that edited the spec, touched a protected path, deleted a file
+containing tests, reduced the declared test count, or added a suppression. Only
+*added* lines are scanned, so a repo's inherited debt does not fail every shift.
+
+Neither layer lets the agent push, reset, rebase, tag or use `--no-verify`.
 
 ## Architecture
 
-Six concurrent async loops in a single process:
+| File | Purpose |
+|------|---------|
+| `src/orchestrator.py` | The loop: preflight, pick, dispatch, judge, evaluate |
+| `src/gate.py` | The judge: integrity → verify → project gate → accept or roll back |
+| `src/integrity.py` | Did the shift satisfy the spec, or edit it? |
+| `src/guard_hook.py` | `PreToolUse` hook: refuse the cheat as it is written |
+| `src/features.py` | The feature list; running a verify is the only way to pass |
+| `src/feature_model.py` | One feature, and the counts over a list of them |
+| `src/evaluator.py` | Adversarial review: do the tests test anything? |
+| `src/shift.py` | What one shift is told, and launching it |
+| `src/project_config.py` | `backporcher.toml` |
+| `src/run_state.py` | The loop's counters, on disk, outside git |
+| `src/run_lock.py` | One run per repo |
+| `src/backends/` | Multi-agent abstraction: Claude, Kimi, Codex, Gemini, OpenCode |
+| `src/graph/` | Tree-sitter dependency graph and blast-radius analysis |
+| `src/safety.py` | Pre-PR secret and dangerous-pattern scanning |
+| `src/task_actions.py` | Task mutations behind the CLI |
+| `src/cli_render.py`, `src/cli_theme.py` | Terminal tables and design tokens |
 
-| Loop | Interval | Job |
-|------|----------|-----|
-| Issue Poller | 30s | Scans GitHub for `backporcher`-labeled issues, batch-orchestrates |
-| Task Executor | 5s | Claims queued tasks, runs conflict check, generates navigation context (sonnet + code graph), dispatches agents with structured prompt |
-| Coordinator | 15s | Builds code graph, analyzes blast radius, reviews PR diffs for bugs, conflicts, scope |
-| CI Monitor | 60s | Watches CI, auto-retries with error context, merges or holds |
-| Cleanup | 5min | Removes worktrees and remote branches for terminal tasks |
-| Dashboard | always | aiohttp web server with SSE, approve buttons, pause/resume |
+Run state lives in `backporcher/state/` beside the feature list, gitignored: a
+rejected shift is rolled back hard, and the record of the attempt that just
+failed has to survive that or the next shift repeats it.
 
-No ORM, no task queue library. Just asyncio + aiohttp + SQLite + Tree-sitter + subprocess + `gh` CLI. Fewer dependencies means a smaller attack surface and an easier audit.
+## Not built yet
 
-## Configuration
+Named here so the gap is visible rather than discovered:
 
-All via environment variables (set in your `.service` file or shell):
+- **Parallel scheduling.** `--parallel N` is accepted and declines. One feature
+  at a time for now.
+- **`backporcher init`.** Write `backporcher.toml` by hand.
+- **A TUI.** `status` and `plan --show` are the views.
+- **Stack detection and per-repo learnings in the shift prompt.** The machinery
+  exists in `repo_intel.py` but is not yet wired into the harness prompt.
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `BACKPORCHER_BASE_DIR` | `~/backporcher` | Project root |
-| `BACKPORCHER_MAX_CONCURRENCY` | `2` | Parallel agents |
-| `BACKPORCHER_APPROVAL_MODE` | `review-merge` | `full-auto` / `review-merge` / `review-all` |
-| `BACKPORCHER_AGENT_USER` | (none) | Sandbox user (e.g. `backporcher-agent`) |
-| `BACKPORCHER_GITHUB_OWNER` | (required) | GitHub org or username that owns the repos |
-| `BACKPORCHER_ALLOWED_USERS` | (required) | Comma-separated issue author allowlist |
-| `BACKPORCHER_DEFAULT_MODEL` | `sonnet` | Default agent model |
-| `BACKPORCHER_COORDINATOR_MODEL` | `sonnet` | PR review model |
-| `BACKPORCHER_NAVIGATION_MODEL` | `sonnet` | Navigation context model (graph → file map for agents) |
-| `BACKPORCHER_NAVIGATION_ENABLED` | `true` | Enable/disable navigation context generation |
-| `BACKPORCHER_MAX_CI_RETRIES` | `3` | CI failure retries per task |
-| `BACKPORCHER_MAX_TASK_RETRIES` | `3` | Agent failure retries (escalates sonnet→opus) |
-| `BACKPORCHER_TASK_TIMEOUT` | `3600` | Agent hard-kill timeout (seconds) |
-| `BACKPORCHER_POLL_INTERVAL` | `30` | Issue poller interval (seconds) |
-| `BACKPORCHER_CI_CHECK_INTERVAL` | `60` | CI monitor interval (seconds) |
-| `BACKPORCHER_MAX_VERIFY_RETRIES` | `2` | Build verification fix attempts per task |
-| `BACKPORCHER_DASHBOARD_PORT` | `8080` | Dashboard port |
-| `BACKPORCHER_DASHBOARD_HOST` | `127.0.0.1` | Dashboard bind address |
-| `BACKPORCHER_DASHBOARD_PASSWORD` | (none) | Dashboard password (required to enable) |
-| `BACKPORCHER_WEBHOOK_URL` | (none) | Webhook URL for notifications (Slack/Discord) |
-| `BACKPORCHER_WEBHOOK_EVENTS` | `hold,failed` | Comma-separated: `hold`, `failed`, `completed`, `paused` |
-
-## Security Model
-
-Most open-source agent tools run with full user privileges. Backporcher doesn't. The entire design is built around the assumption that **AI-generated code is untrusted**, and the system treats it that way at every layer.
-
-### Privilege Separation
-
-The worker daemon runs as your user and handles all GitHub API operations (comments, merges, label changes, issue closes). Agents run as a separate `backporcher-agent` user via `sudo -u`, a restricted system account that:
-
-- **Can:** Read/write worktree files, git commit/push, run build/test tools
-- **Cannot:** Read your `~/.ssh`, `~/.claude`, GitHub tokens, or any env secrets. Cannot sudo. Cannot modify system files. Cannot access other repos
-
-This means a compromised or misbehaving agent can only damage the worktree it was assigned. It can't escalate to GitHub admin operations, read credentials, or affect other tasks.
-
-### Defense in Depth
-
-| Layer | What it does |
-|-------|-------------|
-| **Agent sandbox** | `sudo -u backporcher-agent` with `prlimit` (500 processes, 2GB file limit) |
-| **Env scrubbing** | `ANTHROPIC_API_KEY`, `GITHUB_TOKEN`, etc. stripped from agent subprocesses |
-| **Author allowlist** | Only issues from specified GitHub users trigger agents. Prevents arbitrary code execution from unknown authors |
-| **Coordinator review** | A separate agent reviews every PR diff with dependency-aware blast radius analysis for bugs, regressions, and scope creep before CI runs |
-| **Graph data sanitization** | All code-derived names flowing into coordinator prompts are sanitized: `VERDICT` stripped to prevent prompt injection, names truncated to 120 chars, control characters removed, graph data wrapped in untrusted-data delimiters |
-| **systemd hardening** | `PrivateTmp`, `PrivateDevices`, `ProtectSystem=full`, `RestrictNamespaces`, and more |
-| **Credential copying** | Agent gets credential *copies*, not symlinks, so no path traversal back to your home |
-
-### Design Trade-offs
-
-The coordinator review is **fail-open**: if the review agent errors out, the PR is auto-approved and CI becomes the sole gate. This is pragmatic for a solo operator (a stuck review shouldn't block the pipeline), but in a team context you'd want to flip this to fail-closed. A one-line change in `worker.py`.
-
-## Agent Intelligence
-
-Agents don't run blind. Backporcher builds a per-repo code dependency graph (Tree-sitter AST parsing across 17 languages, stored in SQLite, traversed via NetworkX BFS) and uses it at **two** points in the pipeline — once to help the agent navigate, and once to help the coordinator review.
-
-### Navigation Context (before the agent starts)
-
-Before dispatching the work agent, a sonnet call queries the code graph with keywords extracted from the task prompt, walks 1-hop dependencies, and produces a focused navigation map: the 5-15 most relevant files, their key symbols, and a rationale for each. This gets injected into the agent's prompt so it starts with the right files open instead of spending tokens grepping around.
-
-The agent prompt is structured in layers, each adding context:
-1. **Project Context** — auto-detected tech stack (e.g., "Next.js 15 + TypeScript + Prisma + Jest")
-2. **Learnings** — outcomes from previous tasks in this repo (successes and failures)
-3. **Navigation Context** — graph-informed file map with symbols and rationale
-4. **Task** — the actual issue to implement
-5. **Execution Guidelines** — non-interactive agent rules
-
-### Blast Radius Analysis (after the PR is created)
-
-Before the coordinator reviews a PR, the graph runs a 2-hop BFS from changed files to identify indirectly impacted code:
-- **Directly changed** symbols (functions, classes) with file locations
-- **Indirectly impacted** code (callers, dependents, tests) that wasn't in the diff but could regress
-- **Key dependency edges** (CALLS, INHERITS, IMPORTS_FROM) connecting changed and impacted code
-- **Impacted files** not in the diff that have dependencies on changed code
-
-### Stack Detection
-
-On first contact with a repo, Backporcher auto-detects the tech stack by inspecting project files (`package.json`, `pyproject.toml`, `Cargo.toml`, etc.). The result (e.g., "Python + FastAPI + Alembic + pytest + Docker + GitHub Actions") is stored per-repo and included in every agent prompt, so the agent knows what tools and conventions to use without discovering them.
-
-### Graph Storage
-
-The graph persists per-repo at `{repo}/.code-review-graph/graph.db` (auto-gitignored). First build parses all source files (pre-built during preflight at daemon startup); subsequent dispatches/reviews use incremental updates that only re-parse changed files and their dependents. Falls back gracefully at every level — if the graph fails, agents still run.
-
-## Self-Healing & Learning
-
-Backporcher treats failure as data. When something goes wrong, the system both recovers immediately and remembers what happened so future tasks avoid the same pitfalls.
-
-### Immediate Recovery
-
-- **Crash recovery**: on restart, stale `working` tasks reset to `queued`, `reviewing` tasks reset to `pr_created` — no manual intervention
-- **Credential auto-sync**: before each dispatch, compares admin vs agent credential mtimes; auto-copies if admin's are newer
-- **Dependency cascades**: when a task fails, all queued tasks that depend on it (and their dependents) are automatically marked failed
-- **Artifact cleanup**: worktrees and remote branches are deleted on every terminal state; a periodic sweep catches stragglers
-
-### Smart Retry
-
-Retries aren't blind — each failure mode gets targeted recovery:
-- **Agent failure**: re-queues with model escalation (sonnet → opus after first failure)
-- **Build verification failure**: re-runs agent with the error output as context
-- **CI failure**: fetches CI logs, re-runs agent with failure context
-- **Coordinator rejection**: closes PR, re-queues with reviewer feedback injected into prompt
-
-### Learning Loop
-
-Every terminal outcome — success or failure — gets recorded as a per-repo learning:
-- **Success**: what task prompt led to a clean merge
-- **Agent failure**: what prompt caused the agent to fail after retries
-- **Verify failure**: which build commands broke and why
-- **CI failure**: which checks failed after retries were exhausted
-- **Coordinator rejection**: what the reviewer flagged as wrong
-
-The last 10 learnings are injected into every new agent prompt for that repo. Agents learn from their predecessors — they know which patterns work, which build commands are finicky, and which areas of the codebase are fragile. The system gets better at each repo the more you use it, without configuration.
-
-## Scaling Limits
-
-Backporcher uses SQLite with WAL mode and a single async write lock. This is production-grade for single-writer workloads and works well at 2-5 concurrent agents. At 10+ concurrent agents, the write lock would become a bottleneck. You'd want to move to PostgreSQL or shard the task queue. For most users running on a single machine, this isn't a practical concern. If you need multi-machine scaling, Backporcher's architecture (poller → queue → executor) maps cleanly onto a proper job queue like Redis + RQ.
-
-SQLite + WAL mode is not a toy database. It's what [Litestream](https://litestream.io/) was built to back up, and it handles the write patterns here (a few writes per minute) with no contention. If you want backup guarantees, point Litestream at `data/backporcher.db`.
-
-## GitHub Labels
-
-| Label | Meaning | Set by |
-|-------|---------|--------|
-| `backporcher` | Ready for pickup | User |
-| `backporcher-in-progress` | Agent working | Daemon |
-| `backporcher-done` | Merged and closed | Daemon |
-| `backporcher-failed` | Exhausted retries | Daemon |
-| `opus` | Force opus model | User |
+See `docs/harness-merge-plan.md` for where each of these sits.
 
 ## Requirements
 
+- macOS (the run wraps itself in `caffeinate`; nothing else is platform-bound)
 - Python 3.11+
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`)
-- [GitHub CLI](https://cli.github.com/) (`gh`)
-- SQLite (bundled with Python)
-- A Claude Max subscription or API key
-- Tree-sitter + language pack (installed automatically via `pip install -e .`)
+- `git`, and the `claude` CLI logged in
+- `gh` CLI, for `--from-issues`
 
 ## License
 
-MIT
+See `LICENSE`.

@@ -1,7 +1,7 @@
 # Merging the shipular-harness methodology into backporcher
 
-Status: in progress (started 2026-11-09). Phases 1 and 2 are the current work;
-3 and 4 are specified here but not built.
+Status: **Phases 1 and 2 are done** (2026-11-09). Phases 3 and 4 are specified
+here but not built; `backporcher run --parallel N` declines and says so.
 
 ## Why
 
@@ -80,6 +80,36 @@ Settled 2026-11-09. Changing one of these means re-reading everything below.
 - **Model escalation.** `trivial→haiku, standard→sonnet, hard→opus`, plus one
   tier per rejected shift, clamped by `model_floor`/`model_ceil`. Replaces the
   Haiku triage call with something deterministic and free.
+
+## What Phases 1 and 2 actually landed
+
+Each of these is one commit, and the commit message carries the reasoning:
+
+| Commit | What |
+|---|---|
+| `refactor: drop the Linux sandbox` | systemd, docker, `sudo -u`/`prlimit`, `agent_user` gone; `src/mac.py` added; the macOS PID-lock and migration-v9 bugs fixed |
+| `feat: replace the web dashboard with rich terminal output` | aiohttp dashboard retired; `src/task_actions.py` extracted; `reject`/`edit`/`requeue`/`escalate` became commands; `cli_theme` + `cli_render` |
+| `feat: backporcher.toml and features.json as the task source` | `project_config.py`, `features.py`, `feature_model.py`, `backporcher plan` |
+| `feat: the deterministic gate` | `gate.py`, `integrity.py`, `run_state.py`; 27 tests playing eleven cheats |
+| `feat: the integrity guard hook` | `guard_hook.py`; found and fixed the `lstrip` dotfile bypass |
+| `feat: the orchestrator loop, the evaluator, and `backporcher run`` | `orchestrator.py`, `evaluator.py`, `shift.py`, `cli_run.py`, schema v10 |
+| `refactor: retire the issue daemon` | six loops and `triage.py` deleted; PID lock became `run_lock.py`; `status` shows shifts |
+
+Three departures from the original harness, all deliberate:
+
+1. **The agent cannot record its own result.** The harness had each shift run
+   `features.py pass <ID>` itself. The gate does it now. More faithful to "the
+   gate decides" than the original, and it removes a step the agent can forget.
+2. **The dispatcher is code, not a prompt.** `ORCHESTRATOR.md` *asked* an
+   interactive session not to write code or argue with the gate. A loop cannot be
+   talked round.
+3. **The language-specific checks are configurable.** `[guard].test_patterns` and
+   `[gate]` replace hardcoded `func test` / `swiftlint` / `cargo`.
+
+Four bugs were found by writing the tests rather than by reading the code, which
+is the only reason to trust the rest: migration v9 stranding the database, the
+`lstrip` dotfile bypass, an auto-blocked feature leaving the tree dirty and
+stopping the next shift, and the self-block ordering discarding its own block.
 
 ## Phase 3 — parallelism (not built)
 
