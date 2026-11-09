@@ -20,6 +20,7 @@ a guard nobody should trust — and the first version of this file computed its
 own root by counting parent directories, which silently found nothing in a
 repo laid out differently and passed.
 """
+
 import pathlib
 import re
 
@@ -46,8 +47,7 @@ def find_root(start: pathlib.Path | None = None) -> pathlib.Path:
     for parent in here.parents:
         if (parent / ".git").exists():
             return parent
-    raise AssertionError(
-        f"no .git above {here} — this guard cannot tell which project it is in")
+    raise AssertionError(f"no .git above {here} — this guard cannot tell which project it is in")
 
 
 def live_docs(root: pathlib.Path) -> list[pathlib.Path]:
@@ -56,6 +56,7 @@ def live_docs(root: pathlib.Path) -> list[pathlib.Path]:
 
 
 # MARK: - The rules, as functions, so the meta-test can drive them
+
 
 def unreferenced(root: pathlib.Path) -> list[str]:
     """Documents the index never mentions."""
@@ -66,11 +67,8 @@ def unreferenced(root: pathlib.Path) -> list[str]:
 def dangling(root: pathlib.Path) -> list[str]:
     """Documents the index promises that do not exist."""
     text = (root / INDEX).read_text()
-    named = {n for n in re.findall(rf"{DOCS}/([A-Za-z0-9._-]+\.md)", text)
-             if "*" not in n}
-    return sorted(n for n in named
-                  if not (root / DOCS / n).exists()
-                  and not (root / DOCS / ARCHIVE / n).exists())
+    named = {n for n in re.findall(rf"{DOCS}/([A-Za-z0-9._-]+\.md)", text) if "*" not in n}
+    return sorted(n for n in named if not (root / DOCS / n).exists() and not (root / DOCS / ARCHIVE / n).exists())
 
 
 def unrouted(root: pathlib.Path) -> list[str]:
@@ -95,6 +93,7 @@ def unrouted(root: pathlib.Path) -> list[str]:
 
 # MARK: - The tests this project runs
 
+
 @pytest.fixture(scope="module")
 def root() -> pathlib.Path:
     found = find_root()
@@ -102,7 +101,8 @@ def root() -> pathlib.Path:
         pytest.skip(f"{found.name} has no {DOCS}/ — nothing to keep reachable")
     assert (found / INDEX).exists(), (
         f"{found.name} has {DOCS}/ but no {INDEX}: there is no file guaranteed "
-        "to be read, so nothing can point at those documents")
+        "to be read, so nothing can point at those documents"
+    )
     return found
 
 
@@ -111,19 +111,17 @@ def test_every_document_is_reachable_from_the_index(root):
     missing = unreferenced(root)
     assert not missing, (
         f"these documents exist and {INDEX} does not mention them, so nothing "
-        "will send a session to them:\n  " + "\n  ".join(missing))
+        "will send a session to them:\n  " + "\n  ".join(missing)
+    )
 
 
 def test_the_index_does_not_promise_documents_that_are_gone(root):
     """A trail to something deleted is worse than no trail."""
     gone = dangling(root)
-    assert not gone, (
-        f"{INDEX} points at documents that do not exist:\n  " + "\n  ".join(gone))
+    assert not gone, f"{INDEX} points at documents that do not exist:\n  " + "\n  ".join(gone)
 
 
 def test_the_index_says_when_to_open_each_document(root):
     """A list of filenames does not route anyone."""
     bare = unrouted(root)
-    assert not bare, (
-        "these are listed but not ROUTED — say when to open them:\n  "
-        + "\n  ".join(bare))
+    assert not bare, "these are listed but not ROUTED — say when to open them:\n  " + "\n  ".join(bare)

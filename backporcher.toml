@@ -1,0 +1,50 @@
+# Backporcher's own project config — this repo is its own first test case.
+#
+# Environment variables configure the machine (paths, credentials, concurrency);
+# this file configures the repo. See docs/harness-merge-plan.md for why the two
+# are kept apart, and src/project_config.py for every key and its default.
+
+[project]
+name = "backporcher"
+
+# The gate decides whether a shift's work survives. Build, then test, then lint:
+# a compile error makes every test failure after it noise, and lint is the
+# cheapest to fix and the least informative. Every command must exit 0.
+[gate]
+build = ["python -c 'import src.cli'"]
+test = ["python -m pytest -q"]
+lint = ["ruff check .", "ruff format --check ."]
+
+# What an agent may not change, and what it may not write. `backporcher.toml`
+# and `.github/` are protected whatever this says — an agent that can edit the
+# gate commands can pass every check without writing any code.
+[guard]
+protected = [
+  "CLAUDE.md",
+  "AGENTS.md",
+  "docs/harness-merge-plan.md",
+  "pyproject.toml",
+  "tests/test_doc_breadcrumbs.py",
+  "tests/test_doc_breadcrumbs_meta.py",
+]
+no_cheats = [
+  "@pytest.mark.skip",
+  "pytest.skip(",
+  "# type: ignore",
+  "# noqa",
+  "--no-verify",
+]
+
+[agents]
+default_backend = "claude"
+# haiku has not earned a shift on this codebase yet. Raise the floor back to
+# "haiku" once `backporcher stats` shows it accepting work here.
+model_floor = "sonnet"
+model_ceil = "opus"
+max_parallel = 1
+
+[features]
+file = "backporcher/features.json"
+max_attempts = 3
+eval_every = 8
+stall_max = 4

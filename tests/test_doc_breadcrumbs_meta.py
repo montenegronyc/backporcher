@@ -9,6 +9,7 @@ by counting parent directories. In a repo laid out differently it resolved
 above the repo, found no documents, and passed — reporting success for a
 project it had never looked at.
 """
+
 import importlib.util
 import pathlib
 
@@ -20,14 +21,13 @@ import pytest
 # exactly the repos whose layout differed. The same class of fragility the
 # guard itself was hardened against.
 _spec = importlib.util.spec_from_file_location(
-    "doc_breadcrumbs_guard",
-    pathlib.Path(__file__).with_name("test_doc_breadcrumbs.py"))
+    "doc_breadcrumbs_guard", pathlib.Path(__file__).with_name("test_doc_breadcrumbs.py")
+)
 guard = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(guard)
 
 
-def make_repo(tmp_path: pathlib.Path, index: str, docs: dict[str, str],
-              nested: str = "tests") -> pathlib.Path:
+def make_repo(tmp_path: pathlib.Path, index: str, docs: dict[str, str], nested: str = "tests") -> pathlib.Path:
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
     (root / "CLAUDE.md").write_text(index)
@@ -62,31 +62,28 @@ def test_it_refuses_to_guess_when_there_is_no_repo(tmp_path):
 
 
 def test_an_unreferenced_document_is_caught(tmp_path):
-    root = make_repo(tmp_path, "| docs/seen.md | open when doing the thing |",
-                     {"seen.md": "", "unseen.md": ""})
+    root = make_repo(tmp_path, "| docs/seen.md | open when doing the thing |", {"seen.md": "", "unseen.md": ""})
     assert guard.unreferenced(root) == ["unseen.md"]
 
 
 def test_a_fully_indexed_project_is_quiet(tmp_path):
     root = make_repo(
         tmp_path,
-        "| docs/a.md | open when doing the thing |\n"
-        "| docs/b.md | open when doing the other thing |",
-        {"a.md": "", "b.md": ""})
+        "| docs/a.md | open when doing the thing |\n| docs/b.md | open when doing the other thing |",
+        {"a.md": "", "b.md": ""},
+    )
     assert guard.unreferenced(root) == []
     assert guard.dangling(root) == []
     assert guard.unrouted(root) == []
 
 
 def test_a_promise_to_a_deleted_document_is_caught(tmp_path):
-    root = make_repo(tmp_path,
-                     "| docs/gone.md | open when doing the thing |", {})
+    root = make_repo(tmp_path, "| docs/gone.md | open when doing the thing |", {})
     assert guard.dangling(root) == ["gone.md"]
 
 
 def test_an_archived_document_may_still_be_referenced(tmp_path):
-    root = make_repo(tmp_path,
-                     "| docs/old.md | superseded |", {})
+    root = make_repo(tmp_path, "| docs/old.md | superseded |", {})
     (root / "docs" / "archive").mkdir(parents=True)
     (root / "docs" / "archive" / "old.md").write_text("")
     assert guard.dangling(root) == []
@@ -98,7 +95,5 @@ def test_a_bare_filename_does_not_count_as_routing(tmp_path):
 
 
 def test_a_line_that_says_when_counts(tmp_path):
-    root = make_repo(tmp_path,
-                     "| docs/plan.md | open before proposing any slice |",
-                     {"plan.md": ""})
+    root = make_repo(tmp_path, "| docs/plan.md | open before proposing any slice |", {"plan.md": ""})
     assert guard.unrouted(root) == []

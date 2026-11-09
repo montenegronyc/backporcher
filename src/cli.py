@@ -13,6 +13,7 @@ from .cli_control import (
     cmd_requeue,
     cmd_resume,
 )
+from .cli_plan import cmd_plan
 from .cli_repo import cmd_repo_add, cmd_repo_learnings, cmd_repo_list, cmd_repo_verify
 from .cli_stats import cmd_stats
 from .cli_tasks import cmd_cancel, cmd_cleanup, cmd_fleet, cmd_status
@@ -47,6 +48,13 @@ def main():
 
     repo_learnings = repo_sub.add_parser("learnings", help="Show recorded learnings for a repo")
     repo_learnings.add_argument("name", help="Repo name")
+
+    # plan
+    plan_parser = sub.add_parser("plan", help="Create or inspect the repo's feature list")
+    plan_parser.add_argument("--repo", help="Repo root (default: search upward for backporcher.toml)")
+    plan_parser.add_argument("--show", action="store_true", help="Show the current list instead of writing one")
+    plan_parser.add_argument("--from-issues", metavar="OWNER/REPO", help="Populate from labelled GitHub issues")
+    plan_parser.add_argument("--force", action="store_true", help="Overwrite an existing feature list")
 
     # fleet
     sub.add_parser("fleet", help="Active work overview")
@@ -115,6 +123,8 @@ def main():
             cmd_repo_learnings(args)
         else:
             repo_parser.print_help()
+    elif args.command == "plan":
+        cmd_plan(args)
     elif args.command == "fleet":
         cmd_fleet(args)
     elif args.command == "status":
