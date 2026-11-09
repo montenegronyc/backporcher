@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import socket
 from urllib.request import Request, urlopen
 
 from .config import Config
@@ -67,21 +66,12 @@ def _post_webhook(url: str, body: bytes):
     urlopen(req, timeout=5)
 
 
-def _dashboard_url() -> str | None:
-    """Construct dashboard URL if dashboard is active."""
-    if not _config or not _config.dashboard_password:
-        return None
-    hostname = socket.gethostname()
-    return f"http://{hostname}:{_config.dashboard_port}"
-
-
 async def notify_hold(task_id: int, title: str, hold_type: str):
     """Notify that a task is awaiting approval."""
-    dashboard = _dashboard_url()
-    parts = [f"Task #{task_id} awaiting {hold_type.replace('_', ' ')}: *{title[:80]}*"]
-    if dashboard:
-        parts.append(f"[Dashboard]({dashboard})")
-    parts.append(f"`backporcher approve {task_id}`")
+    parts = [
+        f"Task #{task_id} awaiting {hold_type.replace('_', ' ')}: *{title[:80]}*",
+        f"`backporcher approve {task_id}`",
+    ]
     text = " \u2014 ".join(parts)
     await send_webhook("hold", {"text": text, "task_id": task_id})
 

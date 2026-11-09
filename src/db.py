@@ -422,7 +422,7 @@ class Database:
         offset: int = 0,
     ) -> list[dict]:
         async with self.db.execute(
-            "SELECT * FROM task_logs WHERE task_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+            "SELECT * FROM task_logs WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
             (task_id, limit, offset),
         ) as cur:
             rows = [dict(r) for r in await cur.fetchall()]

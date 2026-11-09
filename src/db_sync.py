@@ -136,7 +136,10 @@ CREATE INDEX IF NOT EXISTS idx_task_logs_task_id ON task_logs(task_id);
 
     def get_logs(self, task_id: int, limit: int = 20) -> list[dict]:
         cur = self.db.execute(
-            "SELECT * FROM task_logs WHERE task_id = ? ORDER BY created_at DESC LIMIT ?",
+            # `created_at` has one-second resolution, so a busy task logs several
+            # lines with an identical stamp. Tie-break on id or they display in an
+            # arbitrary order, which is the opposite of what a log is for.
+            "SELECT * FROM task_logs WHERE task_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
             (task_id, limit),
         )
         rows = [dict(r) for r in cur.fetchall()]

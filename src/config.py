@@ -46,12 +46,6 @@ class Config:
     # Approval mode: full-auto | review-merge | review-all
     approval_mode: str = "review-merge"
 
-    # Dashboard
-    dashboard_port: int = 8080
-    dashboard_host: str = "127.0.0.1"
-    dashboard_password: str | None = None
-    dashboard_skip_auth: bool = False  # Skip auth when behind a reverse proxy (e.g. Caddy)
-
     # Webhooks
     webhook_url: str | None = None
     webhook_events: tuple[str, ...] = ("hold", "failed")
@@ -92,10 +86,6 @@ def load_config() -> Config:
         max_verify_retries=int(os.environ.get("BACKPORCHER_MAX_VERIFY_RETRIES", "2")),
         max_task_retries=int(os.environ.get("BACKPORCHER_MAX_TASK_RETRIES", "3")),
         approval_mode=os.environ.get("BACKPORCHER_APPROVAL_MODE", "review-merge"),
-        dashboard_port=int(os.environ.get("BACKPORCHER_DASHBOARD_PORT", "8080")),
-        dashboard_host=os.environ.get("BACKPORCHER_DASHBOARD_HOST", "127.0.0.1"),
-        dashboard_password=os.environ.get("BACKPORCHER_DASHBOARD_PASSWORD") or None,
-        dashboard_skip_auth=os.environ.get("BACKPORCHER_DASHBOARD_SKIP_AUTH", "").lower() in ("true", "1", "yes"),
         webhook_url=os.environ.get("BACKPORCHER_WEBHOOK_URL") or None,
         webhook_events=tuple(
             e.strip() for e in os.environ.get("BACKPORCHER_WEBHOOK_EVENTS", "hold,failed").split(",") if e.strip()

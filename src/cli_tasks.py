@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-import os
-import signal
-import subprocess
 import sys
-from datetime import datetime, timezone
 
+from .cli_render import ACTIVE_STATUSES, console, detail_table, fleet_summary, log_table, task_table
 from .cli_repo import cleanup_single_task
 from .config import load_config
 from .db_sync import SyncDatabase
+from .task_actions import ActionError, cancel
+
+#: How many rows each view pulls. Tuned for a screenful, not for completeness —
+#: `status <id>` is the way to look at one thing closely.
+FLEET_LIMIT = 50
+RECENT_LIMIT = 10
+STATUS_LIMIT = 20
+LOG_LIMIT = 20
+#: Terminal statuses whose worktrees and branches `cleanup` sweeps.
+CLEANABLE_STATUSES = ("reviewed", "ci_passed", "completed", "failed", "cancelled")
+CLEANUP_SCAN_LIMIT = 500
+
+NO_TASKS_HINT = "[muted]No tasks yet. Label a GitHub issue `backporcher`, or run `backporcher plan`.[/muted]"
 
 
 def _get_db() -> SyncDatabase:
@@ -20,276 +30,105 @@ def _get_db() -> SyncDatabase:
     return db
 
 
-def _status_badge(status: str, hold: str | None = None) -> str:
-    if hold == "merge_approval":
-        return "APRV"
-    elif hold == "dispatch_approval":
-        return "GATE"
-    elif hold == "user_hold":
-        return "HOLD"
-    elif hold == "conflict_hold":
-        return "CNFL"
-    return {
-        "queued": "WAIT",
-        "working": " RUN",
-        "pr_created": "  PR",
-        "reviewing": " REV",
-        "reviewed": "RVWD",
-        "ci_passed": "  OK",
-        "retrying": " RTY",
-        "completed": "DONE",
-        "failed": "FAIL",
-        "cancelled": " CXL",
-    }.get(status, status[:4].upper())
-
-
 def cmd_fleet(args):
-    """Dashboard showing all active work across the fleet."""
+    """Everything in flight, plus what finished recently."""
+    out = console()
     db = _get_db()
-    tasks = db.list_tasks(limit=50)
+    try:
+        tasks = db.list_tasks(limit=FLEET_LIMIT)
+        if not tasks:
+            out.print(NO_TASKS_HINT)
+            return
 
-    if not tasks:
-        print("No tasks. Create a GitHub issue with label 'backporcher' to dispatch work.")
+        out.print(fleet_summary(tasks, paused=db.is_queue_paused()))
+        out.print()
+
+        active = [t for t in tasks if t["status"] in ACTIVE_STATUSES]
+        if active:
+            out.print(task_table(active, title="Active"))
+            out.print()
+
+        recent = [t for t in tasks if t["status"] not in ACTIVE_STATUSES][:RECENT_LIMIT]
+        if recent:
+            out.print(task_table(recent, title="Recent"))
+    finally:
         db.close()
-        return
-
-    # Count by status
-    counts = {}
-    held_count = 0
-    for t in tasks:
-        counts[t["status"]] = counts.get(t["status"], 0) + 1
-        if t.get("hold"):
-            held_count += 1
-
-    # Check global pause
-    paused = db.is_queue_paused()
-
-    # Header
-    parts = []
-    if paused:
-        parts.append("PAUSED")
-    for status, label in [
-        ("working", "running"),
-        ("queued", "queued"),
-        ("pr_created", "awaiting review"),
-        ("reviewing", "reviewing"),
-        ("reviewed", "awaiting CI"),
-        ("retrying", "retrying"),
-        ("ci_passed", "CI passed"),
-    ]:
-        if counts.get(status, 0) > 0:
-            parts.append(f"{counts[status]} {label}")
-    if held_count > 0:
-        parts.append(f"{held_count} awaiting approval")
-
-    if parts:
-        print(f"Fleet: {', '.join(parts)}")
-    else:
-        print("Fleet: idle")
-    print()
-
-    # Active tasks detail
-    active_statuses = {"queued", "working", "pr_created", "reviewing", "reviewed", "retrying", "ci_passed"}
-    active = [t for t in tasks if t["status"] in active_statuses]
-
-    if active:
-        print("Active:")
-        for t in active:
-            badge = _status_badge(t["status"], t.get("hold"))
-            issue = f" (#{t['github_issue_number']})" if t.get("github_issue_number") else ""
-            retry = f" [retry {t['retry_count']}]" if t.get("retry_count", 0) > 0 else ""
-            pri = f" P{t['priority']}" if t.get("priority") is not None and t["priority"] != 100 else ""
-            dep = f" blocked-by:#{t['depends_on_task_id']}" if t.get("depends_on_task_id") else ""
-            line = f"  #{t['id']:3d} [{badge}] {t['repo_name']:<15s}{issue}{pri}{dep}{retry} {t['prompt'][:50]}"
-            if t.get("pr_url"):
-                line += f"  {t['pr_url']}"
-            print(line)
-        print()
-
-    # Recent completed
-    done = [t for t in tasks if t["status"] not in active_statuses][:10]
-    if done:
-        print("Recent:")
-        for t in done:
-            badge = _status_badge(t["status"], t.get("hold"))
-            issue = f" (#{t['github_issue_number']})" if t.get("github_issue_number") else ""
-            line = f"  #{t['id']:3d} [{badge}] {t['repo_name']:<15s}{issue} {t['prompt'][:50]}"
-            if t.get("pr_url"):
-                line += f"  {t['pr_url']}"
-            print(line)
-
-    db.close()
 
 
 def cmd_status(args):
+    """A table of recent tasks, or one task in full with its log."""
+    out = console()
     db = _get_db()
+    try:
+        if args.task_id:
+            task = db.get_task(int(args.task_id))
+            if not task:
+                out.print(f"[failure]Task #{args.task_id} not found[/failure]")
+                sys.exit(1)
 
-    if args.task_id:
-        # Single task detail
-        task = db.get_task(int(args.task_id))
-        if not task:
-            print(f"Task #{args.task_id} not found")
-            sys.exit(1)
+            from .cli_render import badge_markup  # noqa: PLC0415
 
-        print(f"Task #{task['id']}  [{task['status']}]")
-        print(f"  Repo:    {task['repo_name']}")
-        print(f"  Model:   {task['model']}")
-        print(f"  Prompt:  {task['prompt'][:100]}")
-        if task.get("github_issue_number"):
-            print(f"  Issue:   #{task['github_issue_number']}")
-        if task.get("priority") is not None and task["priority"] != 100:
-            print(f"  Priority: {task['priority']}")
-        if task.get("depends_on_task_id"):
-            print(f"  Depends: task #{task['depends_on_task_id']}")
-        if task.get("hold"):
-            print(f"  Hold:    {task['hold']}")
-        if task.get("branch_name"):
-            print(f"  Branch:  {task['branch_name']}")
-        if task.get("pr_url"):
-            print(f"  PR:      {task['pr_url']}")
-        if task.get("retry_count", 0) > 0:
-            print(f"  Retries: {task['retry_count']}")
-        if task.get("review_summary"):
-            print(f"  Review:  {task['review_summary'][:200]}")
-        if task.get("error_message"):
-            print(f"  Error:   {task['error_message'][:200]}")
-        if task.get("started_at"):
-            print(f"  Started: {task['started_at']}")
-        if task.get("completed_at"):
-            print(f"  Done:    {task['completed_at']}")
+            out.print(f"[accent]Task #{task['id']}[/accent]  {badge_markup(task)} [muted]{task['status']}[/muted]")
+            out.print(detail_table(task))
 
-        # Show last N log lines
-        logs = db.get_logs(task["id"], limit=20)
-        if logs:
-            print(f"\n  --- Last {len(logs)} log entries ---")
-            for entry in logs:
-                ts = (
-                    entry["created_at"].split("T")[-1].split(".")[0]
-                    if "T" in entry["created_at"]
-                    else entry["created_at"][-8:]
-                )
-                lvl = entry["level"].upper()[:4]
-                print(f"  {ts} [{lvl}] {entry['message'][:120]}")
-    else:
-        # Overview of all tasks
-        active = db.count_active()
-        queued = db.count_queued()
-        print(f"Workers: {active} active, {queued} queued\n")
-
-        tasks = db.list_tasks(limit=20)
-        if not tasks:
-            print("No tasks. Create a GitHub issue with label 'backporcher' to dispatch work.")
+            logs = db.get_logs(task["id"], limit=LOG_LIMIT)
+            if logs:
+                out.print()
+                out.print(f"[accent]Last {len(logs)} log entries[/accent]")
+                out.print(log_table(logs))
             return
 
-        for t in tasks:
-            badge = _status_badge(t["status"], t.get("hold"))
-            issue = f" #{t['github_issue_number']}" if t.get("github_issue_number") else ""
-            line = f"  #{t['id']:3d} [{badge}]{issue} {t['repo_name']:<15s} {t['prompt'][:50]}"
-            if t.get("pr_url"):
-                line += f"  {t['pr_url']}"
-            print(line)
-
-    db.close()
+        tasks = db.list_tasks(limit=STATUS_LIMIT)
+        out.print(f"[accent]Workers:[/accent] {db.count_active()} active, {db.count_queued()} queued")
+        out.print()
+        if not tasks:
+            out.print(NO_TASKS_HINT)
+            return
+        out.print(task_table(tasks))
+    finally:
+        db.close()
 
 
 def cmd_cancel(args):
+    out = console()
     db = _get_db()
-    task = db.get_task(int(args.task_id))
-    if not task:
-        print(f"Task #{args.task_id} not found")
+    try:
+        out.print(cancel(db, int(args.task_id)))
+    except ActionError as e:
+        out.print(f"[failure]{e}[/failure]")
         sys.exit(1)
-
-    if task["status"] not in ("queued", "working", "reviewing", "retrying"):
-        print(f"Cannot cancel task #{args.task_id} (status={task['status']})")
-        sys.exit(1)
-
-    now = datetime.now(timezone.utc).isoformat()
-
-    if task["status"] == "queued":
-        db.update_task(task["id"], status="cancelled", completed_at=now)
-        db.add_log(task["id"], "Cancelled (was queued)")
-        print(f"Cancelled queued task #{task['id']}")
-    else:
-        pid = task.get("agent_pid")
-        if pid:
-            try:
-                os.killpg(pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-        db.update_task(task["id"], status="cancelled", completed_at=now)
-        db.add_log(task["id"], "Cancelled by user", level="warn")
-        print(f"Cancelled running task #{task['id']} (pid={pid})")
-
-    # Cascade failure to dependent tasks
-    cascaded = db.handle_dependency_failure(task["id"])
-    if cascaded:
-        print(f"  Cascaded failure to {len(cascaded)} dependent task(s): {cascaded}")
-
-    # Restore GitHub labels if this task came from an issue
-    issue_num = task.get("github_issue_number")
-    if issue_num:
-        repo = db.get_repo_by_name(task["repo_name"])
-        if repo:
-            from .github import repo_full_name_from_url
-
-            repo_full = repo_full_name_from_url(repo["github_url"])
-            subprocess.run(
-                [
-                    "gh",
-                    "issue",
-                    "edit",
-                    "--repo",
-                    repo_full,
-                    str(issue_num),
-                    "--add-label",
-                    "backporcher",
-                    "--remove-label",
-                    "backporcher-in-progress",
-                ],
-                capture_output=True,
-            )
-            print(f"  Restored 'backporcher' label on issue #{issue_num}")
-
-    db.close()
+    finally:
+        db.close()
 
 
 def cmd_cleanup(args):
-    load_config()
+    out = console()
     db = _get_db()
+    try:
+        if args.task_id:
+            task = db.get_task(int(args.task_id))
+            if not task:
+                out.print(f"[failure]Task #{args.task_id} not found[/failure]")
+                sys.exit(1)
 
-    if args.task_id:
-        task = db.get_task(int(args.task_id))
-        if not task:
-            print(f"Task #{args.task_id} not found")
-            sys.exit(1)
+            worktree_removed, branch_deleted = cleanup_single_task(task, db)
+            removed = [
+                name for name, done in (("worktree", worktree_removed), ("remote branch", branch_deleted)) if done
+            ]
+            if removed:
+                out.print(f"Cleaned task #{task['id']}: removed {', '.join(removed)}")
+            else:
+                out.print(f"[muted]Nothing to clean for task #{task['id']}[/muted]")
+            return
 
-        wt_removed, br_deleted = cleanup_single_task(task, db)
-        parts = []
-        if wt_removed:
-            parts.append("worktree")
-        if br_deleted:
-            parts.append("remote branch")
-        if parts:
-            print(f"Cleaned task #{task['id']}: removed {', '.join(parts)}")
-        else:
-            print(f"Nothing to clean for task #{task['id']}")
-    else:
-        # Clean all completed/failed/cancelled worktrees and branches
-        worktrees_removed = 0
-        branches_deleted = 0
-        for status in ("reviewed", "ci_passed", "completed", "failed", "cancelled"):
-            tasks = db.list_tasks(status=status, limit=500)
-            for t in tasks:
-                if not t.get("worktree_path") and not t.get("branch_name"):
+        worktrees = branches = 0
+        for status in CLEANABLE_STATUSES:
+            for task in db.list_tasks(status=status, limit=CLEANUP_SCAN_LIMIT):
+                if not task.get("worktree_path") and not task.get("branch_name"):
                     continue
-                wt, br = cleanup_single_task(t, db)
-                if wt:
-                    worktrees_removed += 1
-                if br:
-                    branches_deleted += 1
-        print(f"Cleaned up {worktrees_removed} worktrees, {branches_deleted} remote branches")
-
-    db.close()
+                worktree_removed, branch_deleted = cleanup_single_task(task, db)
+                worktrees += bool(worktree_removed)
+                branches += bool(branch_deleted)
+        out.print(f"Cleaned up {worktrees} worktrees, {branches} remote branches")
+    finally:
+        db.close()

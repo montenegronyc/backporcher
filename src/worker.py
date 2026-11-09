@@ -1,4 +1,4 @@
-"""Background worker daemon: 5 core loops + optional dashboard.
+"""Background worker daemon: 5 core loops.
 
 Issue poller, task executor, coordinator reviewer, CI monitor, artifact
 cleanup.
@@ -57,7 +57,7 @@ class WorkerDaemon:
             object.__setattr__(config, "enabled_agents", ("claude",))
 
     async def run(self):
-        """Launch concurrent loops (4 core + optional dashboard)."""
+        """Launch the concurrent loops."""
         self._running = True
         log.info(
             "Worker daemon started (max_concurrency=%d, issue_poll=%ds, "
@@ -81,15 +81,6 @@ class WorkerDaemon:
             self._ci_monitor_loop(),
             self._cleanup_loop(),
         ]
-
-        if self.config.dashboard_password:
-            from .dashboard import set_embedded_mode, start_dashboard
-
-            set_embedded_mode()
-            loops.append(start_dashboard(self.db, self.config))
-            log.info("Dashboard enabled on port %d (embedded mode)", self.config.dashboard_port)
-        else:
-            log.info("Dashboard disabled (no BACKPORCHER_DASHBOARD_PASSWORD set)")
 
         await asyncio.gather(*loops)
 

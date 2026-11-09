@@ -1,9 +1,17 @@
-"""CLI control commands: approve, hold, release, pause, resume."""
+"""CLI control commands: thin wrappers over src/task_actions.py.
+
+Each command's job is to parse arguments, hand them to the action, and print the
+result. The rules about which statuses accept which mutation live in
+task_actions, not here — they were duplicated once and drifted.
+"""
+
+from __future__ import annotations
 
 import sys
 
 from .config import load_config
 from .db_sync import SyncDatabase
+from .task_actions import ActionError, approve, edit, escalate, hold, release, requeue
 
 
 def _get_db() -> SyncDatabase:
@@ -13,63 +21,64 @@ def _get_db() -> SyncDatabase:
     return db
 
 
-def cmd_approve(args):
+def _run(action, *args, **kwargs) -> None:
+    """Apply an action and print its line, exiting 1 on a refusal."""
     db = _get_db()
-    task = db.get_task(int(args.task_id))
-    if not task:
-        print(f"Task #{args.task_id} not found")
+    try:
+        print(action(db, *args, **kwargs))
+    except ActionError as e:
+        print(e)
         sys.exit(1)
+    finally:
+        db.close()
 
-    hold = task.get("hold")
-    if not hold:
-        print(f"Task #{args.task_id} has no hold to clear")
-        sys.exit(1)
 
-    db.clear_hold(task["id"])
-    db.add_log(task["id"], f"Hold '{hold}' cleared via CLI approve")
-
-    if hold == "merge_approval":
-        print(f"Approved task #{task['id']} for merge. Will merge on next CI check cycle (~60s).")
-    elif hold == "dispatch_approval":
-        print(f"Approved task #{task['id']} for dispatch. Will be dispatched on next executor cycle (~5s).")
-    else:
-        print(f"Cleared hold '{hold}' on task #{task['id']}.")
-    db.close()
+def cmd_approve(args):
+    _run(approve, int(args.task_id))
 
 
 def cmd_hold(args):
-    db = _get_db()
-    task = db.get_task(int(args.task_id))
-    if not task:
-        print(f"Task #{args.task_id} not found")
-        sys.exit(1)
-
-    if task["status"] in ("completed", "failed", "cancelled"):
-        print(f"Cannot hold task #{args.task_id} (status={task['status']})")
-        sys.exit(1)
-
-    db.set_hold(task["id"], "user_hold")
-    db.add_log(task["id"], "User hold set via CLI")
-    print(f"Held task #{task['id']}. Use 'backporcher approve {task['id']}' to release.")
-    db.close()
+    _run(hold, int(args.task_id))
 
 
 def cmd_release(args):
-    db = _get_db()
-    task = db.get_task(int(args.task_id))
-    if not task:
-        print(f"Task #{args.task_id} not found")
-        sys.exit(1)
+    _run(release, int(args.task_id))
 
-    if task.get("hold") != "user_hold":
-        print(f"Task #{args.task_id} does not have a user hold (hold={task.get('hold')})")
-        print(f"Use 'backporcher approve {args.task_id}' to clear any hold type.")
-        sys.exit(1)
 
-    db.clear_hold(task["id"])
-    db.add_log(task["id"], "User hold released via CLI")
-    print(f"Released user hold on task #{task['id']}.")
-    db.close()
+def cmd_reject(args):
+    from .task_actions import reject  # noqa: PLC0415
+
+    _run(reject, int(args.task_id))
+
+
+def cmd_edit(args):
+    config = load_config()
+    _run(
+        edit,
+        int(args.task_id),
+        prompt=args.prompt,
+        model=args.model,
+        agent=args.agent,
+        priority=args.priority,
+        allowed_models=config.allowed_models,
+    )
+
+
+def cmd_requeue(args):
+    config = load_config()
+    _run(
+        requeue,
+        int(args.task_id),
+        prompt=args.prompt,
+        model=args.model,
+        agent=args.agent,
+        allowed_models=config.allowed_models,
+    )
+
+
+def cmd_escalate(args):
+    config = load_config()
+    _run(escalate, int(args.task_id), args.model, allowed_models=config.allowed_models)
 
 
 def cmd_pause(args):

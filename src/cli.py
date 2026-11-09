@@ -2,7 +2,17 @@
 
 import argparse
 
-from .cli_control import cmd_approve, cmd_hold, cmd_pause, cmd_release, cmd_resume
+from .cli_control import (
+    cmd_approve,
+    cmd_edit,
+    cmd_escalate,
+    cmd_hold,
+    cmd_pause,
+    cmd_reject,
+    cmd_release,
+    cmd_requeue,
+    cmd_resume,
+)
 from .cli_repo import cmd_repo_add, cmd_repo_learnings, cmd_repo_list, cmd_repo_verify
 from .cli_stats import cmd_stats
 from .cli_tasks import cmd_cancel, cmd_cleanup, cmd_fleet, cmd_status
@@ -39,7 +49,7 @@ def main():
     repo_learnings.add_argument("name", help="Repo name")
 
     # fleet
-    sub.add_parser("fleet", help="Fleet dashboard — active work overview")
+    sub.add_parser("fleet", help="Active work overview")
 
     # status
     status_parser = sub.add_parser("status", help="Check task status")
@@ -62,6 +72,26 @@ def main():
 
     release_parser = sub.add_parser("release", help="Release a user hold")
     release_parser.add_argument("task_id", help="Task ID")
+
+    reject_parser = sub.add_parser("reject", help="Abandon in-flight work on a task")
+    reject_parser.add_argument("task_id", help="Task ID")
+
+    edit_parser = sub.add_parser("edit", help="Rewrite a queued, failed or held task")
+    edit_parser.add_argument("task_id", help="Task ID")
+    edit_parser.add_argument("--prompt", help="Replacement task prompt")
+    edit_parser.add_argument("--model", help="Model to use")
+    edit_parser.add_argument("--agent", help="Agent backend to use")
+    edit_parser.add_argument("--priority", type=int, help="Dispatch priority (lower runs first)")
+
+    requeue_parser = sub.add_parser("requeue", help="Run a finished task again from a clean slate")
+    requeue_parser.add_argument("task_id", help="Task ID")
+    requeue_parser.add_argument("--prompt", help="Replacement task prompt")
+    requeue_parser.add_argument("--model", help="Model to use")
+    requeue_parser.add_argument("--agent", help="Agent backend to use")
+
+    escalate_parser = sub.add_parser("escalate", help="Move a task to a stronger model")
+    escalate_parser.add_argument("task_id", help="Task ID")
+    escalate_parser.add_argument("--model", default="opus", help="Target model (default: opus)")
 
     sub.add_parser("pause", help="Pause the dispatch queue")
     sub.add_parser("resume", help="Resume the dispatch queue")
@@ -99,6 +129,14 @@ def main():
         cmd_hold(args)
     elif args.command == "release":
         cmd_release(args)
+    elif args.command == "reject":
+        cmd_reject(args)
+    elif args.command == "edit":
+        cmd_edit(args)
+    elif args.command == "requeue":
+        cmd_requeue(args)
+    elif args.command == "escalate":
+        cmd_escalate(args)
     elif args.command == "pause":
         cmd_pause(args)
     elif args.command == "resume":
