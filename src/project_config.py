@@ -53,6 +53,22 @@ ALWAYS_PROTECTED: tuple[str, ...] = (CONFIG_FILENAME, ".github/")
 #: Sensible protected paths for a repo that does not list its own.
 DEFAULT_PROTECTED: tuple[str, ...] = ("CLAUDE.md", "AGENTS.md")
 
+#: Patterns that declare a test, used to notice a test count dropping across a
+#: shift. Deliberately precise rather than broad: the count dropping gets a
+#: shift rejected, so a pattern that over-matches ordinary code (a bare `test(`
+#: would match any function call of that name) turns refactoring into a
+#: rejection. A repo adds its own dialect rather than loosening these.
+DEFAULT_TEST_PATTERNS: tuple[str, ...] = (
+    r"def test_",  # pytest, unittest
+    r"func test",  # Swift XCTest
+    r"func Test",  # Go
+    r"#\[test\]",  # Rust
+    r"#\[tokio::test\]",
+    r"@Test\b",  # JUnit, TestNG
+    r"\bit\([\"']",  # Jasmine, Jest, Mocha
+    r"\btest\([\"']",
+)
+
 #: Substrings that mean a test was silenced rather than passed. Language-
 #: agnostic defaults; a repo adds its own dialect (`XCTSkip`, `allow(clippy`).
 DEFAULT_NO_CHEATS: tuple[str, ...] = (
@@ -110,10 +126,11 @@ class GateConfig:
 
 @dataclass(frozen=True)
 class GuardConfig:
-    """What an agent may not change, and what it may not write."""
+    """What an agent may not change, what it may not write, and what counts as a test."""
 
     protected: tuple[str, ...] = ()
     no_cheats: tuple[str, ...] = ()
+    test_patterns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -219,6 +236,7 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
     guard = GuardConfig(
         protected=protected,
         no_cheats=_string_list(guard_table, "no_cheats", "guard", DEFAULT_NO_CHEATS),
+        test_patterns=_string_list(guard_table, "test_patterns", "guard", DEFAULT_TEST_PATTERNS),
     )
 
     agents_table = _table(data, "agents")
