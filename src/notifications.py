@@ -92,3 +92,25 @@ async def notify_paused(active: int, queued: int):
     """Notify that the queue has been paused."""
     text = f"Queue paused. {active} tasks in-flight, {queued} queued."
     await send_webhook("paused", {"text": text})
+
+
+def notify_run_event(event: str, text: str) -> None:
+    """Post a notification synchronously, for the orchestrator loop.
+
+    The loop is not async, and the async path above exists only to keep the
+    retired daemon's event loop unblocked. A webhook POST with a five-second
+    timeout, once per blocked feature or stopped run, does not need an executor.
+
+    Fire-and-forget in the strictest sense: it never raises and never delays the
+    run by more than the timeout. An unattended run that dies because a Slack
+    webhook was down would be a poor trade.
+    """
+    if not _config or not _config.webhook_url:
+        return
+    if event not in _config.webhook_events:
+        return
+    body = json.dumps({"text": text, "content": text}).encode("utf-8")
+    try:
+        _post_webhook(_config.webhook_url, body)
+    except Exception:
+        log.warning("Webhook failed for event=%s", event, exc_info=True)

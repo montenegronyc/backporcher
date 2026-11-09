@@ -1,7 +1,11 @@
 """Dispatcher: re-exports for backward compatibility.
 
-worker.py, cli.py, and tests import from this module. All implementations
-now live in dispatch.py, agent.py, repo_intel.py, prompts.py, triage.py, review.py.
+cli.py and the tests import from this module. The implementations live in
+dispatch.py, agent.py, repo_intel.py, prompts.py and review.py.
+
+The triage re-exports are gone with triage.py: a haiku call that guessed a
+model per issue is replaced by the deterministic difficulty ladder in
+src/features.py, which costs nothing and does not vary between runs.
 """
 
 # Re-exports from dispatch.py (task lifecycle, credential sync, retry logic)
@@ -40,8 +44,3 @@ from .repo_intel import record_learning as record_learning  # noqa: F811
 # Re-exports from review.py
 from .review import run_review as run_review  # noqa: F811
 from .safety import run_safety_scan as run_safety_scan  # noqa: F811
-
-# Re-exports from triage.py
-from .triage import check_task_conflict as check_task_conflict  # noqa: F811
-from .triage import orchestrate_batch as orchestrate_batch  # noqa: F811
-from .triage import triage_issue as triage_issue  # noqa: F811

@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import notifications
 from .evaluator import run_evaluation
 from .feature_model import FeatureError
 from .features import FeatureStore
@@ -201,6 +202,9 @@ class Orchestrator:
             if plan.step is NextStep.STOP:
                 summary.stop_reason = plan.reason
                 self._emit(f"STOP — {plan.reason}")
+                notifications.notify_run_event(
+                    "failed", f"{self.config.name}: the run stopped. {plan.reason.splitlines()[0]}"
+                )
                 break
 
             feature = plan.feature
@@ -272,6 +276,10 @@ class Orchestrator:
             self.store.refund_attempt(feature.id)
             self.gate.commit_feature_list(f"{feature.id} blocked: {result.blocked_reason[:120]}")
             self._emit(f"{feature.id} blocked by the agent: {result.blocked_reason}")
+            notifications.notify_run_event(
+                "hold",
+                f"{self.config.name}: the agent set {feature.id} aside — {result.blocked_reason[:200]}",
+            )
             decision = GateDecision(
                 verdict=Verdict.BLOCKED,
                 feature_id=feature.id,
@@ -334,6 +342,12 @@ class Orchestrator:
         self._emit(f"REJECTED {decision.feature_id} (stall {decision.stall}) — rolled back. {first_line}")
         if decision.blocked_feature:
             self._emit(f"{decision.feature_id} is now blocked: it has used all its attempts.")
+            notifications.notify_run_event(
+                "hold",
+                f"{self.config.name}: {decision.feature_id} is blocked after "
+                f"{self.config.features.max_attempts} rejected shifts. "
+                f'`backporcher unblock {decision.feature_id} "<what you decided>"`',
+            )
 
     def _evaluate(self, decision: GateDecision) -> None:
         """Hand the recent range to an adversarial reviewer."""

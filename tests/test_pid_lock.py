@@ -1,4 +1,10 @@
-"""Tests for PID lock acquisition in worker_startup."""
+"""Tests for the single-writer run lock.
+
+Two `backporcher run` processes in one repository would roll back each other's
+shifts, so the lock distinguishes a dead holder, a recycled PID and a different
+machine. Extracted from the retired worker daemon, where these cases were first
+hit.
+"""
 
 import os
 import socket
@@ -6,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from src.worker_startup import _get_container_id, _get_proc_starttime, acquire_pid_lock
+from src.run_lock import LOCK_FILENAME, _get_container_id, _get_proc_starttime, acquire_run_lock
 
 
 @pytest.fixture
@@ -20,7 +26,7 @@ def config(tmp_path):
 
 
 def pid_file(config):
-    return config.base_dir / "data" / "backporcher.pid"
+    return config.base_dir / LOCK_FILENAME
 
 
 # --- _get_container_id ---
@@ -57,7 +63,7 @@ def test_get_proc_starttime_nonexistent():
 
 
 def test_acquire_fresh(config):
-    result = acquire_pid_lock(config)
+    result = acquire_run_lock(config.base_dir)
     assert result is not None
     assert pid_file(config).exists()
     content = pid_file(config).read_text()
@@ -75,7 +81,7 @@ def test_acquire_stale_dead_pid(config):
     # PID 999999999 should not exist
     pf.write_text("999999999:abc123def456:12345")
 
-    result = acquire_pid_lock(config)
+    result = acquire_run_lock(config.base_dir)
     assert result is not None
     # Lock file should now contain our PID
     assert pid_file(config).read_text().startswith(str(os.getpid()))
@@ -91,8 +97,8 @@ def test_acquire_different_container(config):
     # PID 1 is always alive, but container ID differs
     pf.write_text("1:oldcontainer1:99999")
 
-    with patch("src.worker_startup._get_container_id", return_value="newcontainer2"):
-        result = acquire_pid_lock(config)
+    with patch("src.run_lock._get_container_id", return_value="newcontainer2"):
+        result = acquire_run_lock(config.base_dir)
 
     assert result is not None
 
@@ -113,8 +119,8 @@ def test_acquire_pid_recycled(config):
     container_id = "same_container"
     pf.write_text(f"1:{container_id}:{fake_old_starttime}")
 
-    with patch("src.worker_startup._get_container_id", return_value=container_id):
-        result = acquire_pid_lock(config)
+    with patch("src.run_lock._get_container_id", return_value=container_id):
+        result = acquire_run_lock(config.base_dir)
 
     assert result is not None
 
@@ -131,8 +137,8 @@ def test_acquire_same_process_blocks(config):
     container_id = "same_container"
     pf.write_text(f"{my_pid}:{container_id}:{my_starttime}")
 
-    with patch("src.worker_startup._get_container_id", return_value=container_id):
-        result = acquire_pid_lock(config)
+    with patch("src.run_lock._get_container_id", return_value=container_id):
+        result = acquire_run_lock(config.base_dir)
 
     assert result is None  # Should block — same process still holds lock
 
@@ -147,7 +153,7 @@ def test_acquire_old_boot_id_format(config):
     # Dead PID with old boot_id format (no starttime field)
     pf.write_text("999999999:6d5b854a-c5cf-4d46-b2c8-520316a2a16d")
 
-    result = acquire_pid_lock(config)
+    result = acquire_run_lock(config.base_dir)
     assert result is not None
 
 
@@ -157,7 +163,7 @@ def test_acquire_bare_pid_format(config):
     pf.parent.mkdir(parents=True, exist_ok=True)
     pf.write_text("999999999")
 
-    result = acquire_pid_lock(config)
+    result = acquire_run_lock(config.base_dir)
     assert result is not None
 
 
@@ -171,5 +177,5 @@ def test_acquire_no_container_id_falls_through_to_pid_check(config):
     # Dead PID, no container ID
     pf.write_text("999999999::")
 
-    result = acquire_pid_lock(config)
+    result = acquire_run_lock(config.base_dir)
     assert result is not None

@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import sys
 
-from .cli_render import ACTIVE_STATUSES, console, detail_table, fleet_summary, log_table, task_table
+from .cli_render import (
+    ACTIVE_STATUSES,
+    console,
+    detail_table,
+    fleet_summary,
+    log_table,
+    shift_table,
+    task_table,
+)
 from .cli_repo import cleanup_single_task
 from .config import load_config
 from .db_sync import SyncDatabase
@@ -20,7 +28,9 @@ LOG_LIMIT = 20
 CLEANABLE_STATUSES = ("reviewed", "ci_passed", "completed", "failed", "cancelled")
 CLEANUP_SCAN_LIMIT = 500
 
-NO_TASKS_HINT = "[muted]No tasks yet. Label a GitHub issue `backporcher`, or run `backporcher plan`.[/muted]"
+NO_TASKS_HINT = (
+    "[muted]Nothing has run yet. Create a feature list with `backporcher plan`, then `backporcher run`.[/muted]"
+)
 
 
 def _get_db() -> SyncDatabase:
@@ -78,13 +88,25 @@ def cmd_status(args):
                 out.print(log_table(logs))
             return
 
+        # A harness run's shifts come first: that is the pipeline now, and the
+        # tasks table only has rows if the retired issue daemon put them there.
+        shifts = db.list_shifts(limit=STATUS_LIMIT)
+        if shifts:
+            out.print(shift_table(shifts, title="Recent shifts"))
+
         tasks = db.list_tasks(limit=STATUS_LIMIT)
-        out.print(f"[accent]Workers:[/accent] {db.count_active()} active, {db.count_queued()} queued")
-        out.print()
-        if not tasks:
+        if tasks:
+            if shifts:
+                out.print()
+            out.print(f"[accent]Tasks:[/accent] {db.count_active()} active, {db.count_queued()} queued")
+            out.print(task_table(tasks))
+
+        if not shifts and not tasks:
             out.print(NO_TASKS_HINT)
             return
-        out.print(task_table(tasks))
+
+        out.print()
+        out.print("[muted]`backporcher plan --show` shows where the feature list stands.[/muted]")
     finally:
         db.close()
 

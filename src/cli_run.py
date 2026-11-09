@@ -12,6 +12,7 @@ import logging
 import sys
 from pathlib import Path
 
+from . import notifications
 from .cli_render import console
 from .config import load_config
 from .db_sync import SyncDatabase
@@ -20,6 +21,7 @@ from .features import FeatureStore
 from .mac import reexec_under_caffeinate
 from .orchestrator import BASELINE_TAG, PreflightError, make_orchestrator
 from .project_config import ProjectConfigError, find_project_root, load_project_config
+from .run_lock import acquire_run_lock
 
 #: The run prints a line per step, so logging is the output, not a side channel.
 LOG_FORMAT = "%(asctime)s %(levelname)-5s %(message)s"
@@ -66,6 +68,8 @@ def cmd_run(args):
     logging.basicConfig(level=logging.INFO, format=LOG_FORMAT, datefmt=LOG_DATE_FORMAT)
 
     machine = load_config()
+    # Webhooks are how an unattended run reaches a human who is not watching.
+    notifications.init(machine)
     db = SyncDatabase(machine.db_path)
     db.connect()
 
@@ -76,6 +80,18 @@ def cmd_run(args):
         agent_name=config.agents.default_backend,
         shift_timeout=machine.task_timeout_seconds,
     )
+
+    # One writer per repo. Two runs here would roll back each other's shifts,
+    # and the gate's clean-tree check would catch that chaotically.
+    lock = acquire_run_lock(config.features_path.parent / "state")
+    if lock is None:
+        out.print(
+            "[failure]Another backporcher run is already working in this repo.[/failure] "
+            "Stop it first, or delete its lock if you are certain it is gone:\n"
+            f"    {config.features_path.parent / 'state' / 'run.pid'}"
+        )
+        db.close()
+        sys.exit(1)
 
     try:
         orchestrator.preflight(
@@ -95,6 +111,7 @@ def cmd_run(args):
         summary = orchestrator.run(max_iterations=args.max_iterations, once=args.once)
     finally:
         db.close()
+        lock.unlink(missing_ok=True)
 
     out.print()
     out.print(

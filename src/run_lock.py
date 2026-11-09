@@ -1,19 +1,34 @@
-"""Worker daemon startup logic: PID lock, stale task recovery, preflight checks."""
+"""A single-writer lock for a repo, so two runs cannot fight over one tree.
+
+Extracted from the retired worker daemon, which is the only part of it worth
+keeping. The need is sharper here than it was there: two `backporcher run`
+processes in one repository would roll back each other's shifts, and the gate's
+clean-tree check would catch that chaotically rather than cleanly.
+
+The lock file stores `pid:container_id:starttime`, which distinguishes three
+cases a bare PID cannot:
+
+1. A different container (or machine) wrote it — the hostname differs.
+2. The PID is dead — nothing holds the lock.
+3. The PID is alive but is a DIFFERENT process that happens to have reused the
+   number — the start time differs.
+"""
 
 from __future__ import annotations
 
 import logging
 import os
+import socket
 import subprocess
 import zlib
 from pathlib import Path
 
-from .config import Config
 from .constants import TIMEOUT_PS_LOOKUP
-from .db import Database
-from .dispatcher import clone_or_fetch, detect_and_store_stack
 
-log = logging.getLogger("backporcher.worker")
+log = logging.getLogger("backporcher.run_lock")
+
+#: The lock file, relative to the directory passed to `acquire_run_lock`.
+LOCK_FILENAME = "run.pid"
 
 
 def _get_container_id() -> str:
@@ -24,7 +39,6 @@ def _get_container_id() -> str:
     (cgroup v1) or /proc/self/mountinfo (cgroup v2).  Returns "" if running
     outside a container or detection fails.
     """
-    import socket
 
     hostname = socket.gethostname()
     # Docker short container IDs are 12 hex chars
@@ -88,8 +102,8 @@ def _get_proc_starttime(pid: int) -> str:
     return str(zlib.crc32(out.stdout.strip().encode()))
 
 
-def acquire_pid_lock(config: Config) -> Path | None:
-    """Write PID file, check for stale locks.
+def acquire_run_lock(lock_dir: Path) -> Path | None:
+    """Take the lock for this repo, or report that someone else holds it.
 
     Returns the pid_file Path on success, or None if another worker is running.
 
@@ -108,7 +122,7 @@ def acquire_pid_lock(config: Config) -> Path | None:
 
     Backward compatible: parses old ``pid:boot_id`` and bare ``pid`` formats.
     """
-    pid_file = config.base_dir / "data" / "backporcher.pid"
+    pid_file = Path(lock_dir) / LOCK_FILENAME
     pid_file.parent.mkdir(parents=True, exist_ok=True)
 
     current_container_id = _get_container_id()
@@ -160,7 +174,7 @@ def acquire_pid_lock(config: Config) -> Path | None:
                     stale = True
 
             if not stale:
-                log.error("Another worker is already running (pid=%d). Exiting.", old_pid)
+                log.error("Another backporcher run is already working in this repo (pid=%d). Exiting.", old_pid)
                 return None
 
         if stale:
@@ -168,81 +182,3 @@ def acquire_pid_lock(config: Config) -> Path | None:
 
     pid_file.write_text(f"{current_pid}:{current_container_id}:{current_starttime}")
     return pid_file
-
-
-async def recover_stale_tasks(db: Database) -> None:
-    """Reset stale working/reviewing tasks from previous crash."""
-    async with db._write_lock:
-        # Reviewing → pr_created (re-review)
-        async with db.db.execute(
-            "UPDATE tasks SET status = 'pr_created', review_summary = NULL WHERE status = 'reviewing' RETURNING id"
-        ) as cur:
-            recovered_reviewing = [r[0] for r in await cur.fetchall()]
-        # Working tasks — check if agent PID is still alive before resetting
-        async with db.db.execute("SELECT id, agent_pid FROM tasks WHERE status = 'working'") as cur:
-            working_tasks = await cur.fetchall()
-
-        recovered_working = []
-        for task_row in working_tasks:
-            task_id, agent_pid = task_row[0], task_row[1]
-            pid_alive = False
-            if agent_pid:
-                try:
-                    os.kill(agent_pid, 0)
-                    pid_alive = True
-                except (ProcessLookupError, PermissionError):
-                    pass
-
-            if pid_alive:
-                log.info("Task #%d agent still running (pid=%d), leaving as working", task_id, agent_pid)
-            else:
-                await db.db.execute(
-                    "UPDATE tasks SET status = 'queued', started_at = NULL, "
-                    "error_message = NULL, agent_pid = NULL, branch_name = NULL, "
-                    "worktree_path = NULL WHERE id = ?",
-                    (task_id,),
-                )
-                recovered_working.append(task_id)
-        await db.db.commit()
-    if recovered_reviewing:
-        log.info("Recovered %d stale reviewing tasks: %s", len(recovered_reviewing), recovered_reviewing)
-    if recovered_working:
-        log.info("Recovered %d stale working tasks: %s", len(recovered_working), recovered_working)
-
-
-async def run_preflight(db: Database, config: Config) -> bool:
-    """Sync repos, detect stacks, build graphs, check agent user.
-
-    Returns True if all checks passed, False otherwise.
-    """
-    log.info("Running preflight checks...")
-    preflight_ok = True
-
-    # Sync all repos — clone if missing, fetch latest if present
-    repos = await db.list_repos()
-    if repos:
-        log.info("Syncing %d repo(s)...", len(repos))
-        for repo in repos:
-            try:
-                await clone_or_fetch(repo, config)
-                await detect_and_store_stack(repo, db)
-                # Pre-build code graph so navigation context is ready for first dispatch
-                try:
-                    from .graph import ensure_graph
-
-                    repo_path = Path(repo["local_path"])
-                    if repo_path.exists():
-                        await ensure_graph(repo_path)
-                except Exception:
-                    log.warning("Failed to build code graph for %s (non-fatal)", repo["name"], exc_info=True)
-                log.info("Repo synced: %s", repo["name"])
-            except Exception as e:
-                log.error("Failed to sync repo %s: %s", repo["name"], e)
-                preflight_ok = False
-    else:
-        log.warning("No repos registered — nothing to sync")
-
-    if not preflight_ok:
-        log.error("Preflight checks failed — starting anyway but tasks may fail")
-
-    return preflight_ok

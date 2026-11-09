@@ -216,3 +216,70 @@ def log_table(entries: list[dict]) -> Table:
         style = level_styles.get(level, "muted")
         table.add_row(stamp, f"[{style}]{level.upper()[:5]}[/{style}]", entry["message"])
     return table
+
+
+#: Shift verdicts, styled like task statuses so one vocabulary covers both.
+VERDICT_BADGES: dict[str, str] = {
+    "accepted": "PASS",
+    "rejected": "RJCT",
+    "no-op": "NOOP",
+    "blocked": "BLOK",
+}
+VERDICT_STYLES: dict[str, str] = {
+    "accepted": "success",
+    "rejected": "failure",
+    "no-op": "muted",
+    "blocked": "accent",
+}
+
+
+def format_duration(seconds: float | None) -> str:
+    """A duration a human reads at a glance: 42s, 7m12s, 1h03m."""
+    if not seconds or seconds < 0:
+        return ""
+    total = int(seconds)
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m{total % 60:02d}s"
+    return f"{total // 3600}h{(total % 3600) // 60:02d}m"
+
+
+def shift_table(shifts: list[dict], title: str | None = None) -> Table:
+    """One row per shift: feature, verdict, model, duration, why.
+
+    This is the view a harness run is read through — `plan --show` says where
+    the feature list stands, and this says what it cost to get there.
+    """
+    table = Table(
+        title=title,
+        title_style="accent",
+        title_justify="left",
+        header_style="token.header",
+        border_style="token.border",
+        pad_edge=False,
+    )
+    table.add_column("#", justify="right", style="token.id", no_wrap=True)
+    table.add_column("Feature", style="token.repo", no_wrap=True)
+    table.add_column("", width=4, no_wrap=True)
+    table.add_column("Model", style="token.label", no_wrap=True)
+    table.add_column("Try", justify="right", style="token.label", no_wrap=True)
+    table.add_column("Took", justify="right", style="token.label", no_wrap=True)
+    table.add_column("Note", style="token.summary", ratio=1, min_width=SUMMARY_MIN_WIDTH)
+
+    for shift in shifts:
+        verdict = (shift.get("verdict") or "").lower()
+        style = VERDICT_STYLES.get(verdict, "text")
+        badge_text = VERDICT_BADGES.get(verdict, verdict[:4].upper())
+        reason = (shift.get("reason") or "").strip()
+        note = reason.splitlines()[0] if reason else (shift.get("feature_title") or "")
+        table.add_row(
+            str(shift.get("iteration") or ""),
+            str(shift.get("feature_id") or ""),
+            f"[{style}]{badge_text}[/{style}]",
+            str(shift.get("model") or ""),
+            str(shift.get("attempt") or ""),
+            format_duration(shift.get("duration_seconds")),
+            note,
+        )
+    return table

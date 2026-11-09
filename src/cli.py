@@ -20,12 +20,6 @@ from .cli_stats import cmd_stats
 from .cli_tasks import cmd_cancel, cmd_cleanup, cmd_fleet, cmd_status
 
 
-def cmd_worker(args):
-    from .worker import run_worker
-
-    run_worker()
-
-
 def main():
     parser = argparse.ArgumentParser(
         prog="backporcher",
@@ -137,9 +131,6 @@ def main():
     # stats
     sub.add_parser("stats", help="Pipeline performance stats")
 
-    # worker
-    sub.add_parser("worker", help="Run worker daemon (foreground)")
-
     args = parser.parse_args()
 
     if args.command == "repo":
@@ -191,8 +182,6 @@ def main():
         cmd_resume(args)
     elif args.command == "stats":
         cmd_stats(args)
-    elif args.command == "worker":
-        cmd_worker(args)
     else:
         parser.print_help()
 

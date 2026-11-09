@@ -45,7 +45,7 @@ class TestCLICommands:
         rc, out, _ = backporcher("fleet")
         assert rc == 0
         # Should show some output (header at minimum)
-        assert "Fleet" in out or "No tasks" in out
+        assert "Fleet" in out or "Nothing has run yet" in out
 
     def test_status_runs(self):
         rc, out, _ = backporcher("status")

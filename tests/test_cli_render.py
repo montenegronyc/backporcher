@@ -15,8 +15,10 @@ from src.cli_render import (
     badge,
     detail_table,
     fleet_summary,
+    format_duration,
     log_table,
     pr_ref,
+    shift_table,
     task_table,
 )
 from src.cli_theme import CONSOLE_THEME, style_for_status
@@ -193,3 +195,78 @@ def test_log_table_strips_the_date_from_the_timestamp():
 def test_log_table_marks_the_level():
     entries = [{"created_at": "2026-11-09T10:02:11Z", "level": "error", "message": "it broke"}]
     assert "ERROR" in render(log_table(entries))
+
+
+# MARK: - Shift history
+
+
+@pytest.mark.parametrize(
+    "seconds,expected",
+    [
+        (None, ""),
+        (0, ""),
+        (-1, ""),
+        (18, "18s"),
+        (59, "59s"),
+        (60, "1m00s"),
+        (612.8, "10m12s"),
+        (3600, "1h00m"),
+        (5404, "1h30m"),
+    ],
+)
+def test_durations_read_at_a_glance(seconds, expected):
+    assert format_duration(seconds) == expected
+
+
+def make_shift(**fields) -> dict:
+    shift = {
+        "iteration": 1,
+        "feature_id": "ENC-001",
+        "feature_title": "23.976 to 25 preserves duration",
+        "attempt": 1,
+        "model": "sonnet",
+        "verdict": "accepted",
+        "reason": "",
+        "duration_seconds": 612.8,
+    }
+    shift.update(fields)
+    return shift
+
+
+def test_shift_table_shows_what_a_feature_cost():
+    output = render(shift_table([make_shift()]), width=110)
+
+    assert "ENC-001" in output
+    assert "PASS" in output
+    assert "sonnet" in output
+    assert "10m12s" in output
+
+
+@pytest.mark.parametrize(
+    "verdict,badge",
+    [("accepted", "PASS"), ("rejected", "RJCT"), ("no-op", "NOOP"), ("blocked", "BLOK")],
+)
+def test_every_verdict_has_a_badge(verdict, badge):
+    assert badge in render(shift_table([make_shift(verdict=verdict)]))
+
+
+def test_an_unknown_verdict_still_renders():
+    assert "WEIR" in render(shift_table([make_shift(verdict="weird")]))
+
+
+def test_a_rejected_shift_shows_the_first_line_of_the_reason():
+    """The reason can be a whole test suite's output; a row gets one line."""
+    shift = make_shift(
+        verdict="rejected",
+        reason="integrity: protected path modified: CLAUDE.md\nand a great deal more detail\nand more",
+    )
+
+    output = render(shift_table([shift]), width=110)
+
+    assert "protected path modified" in output
+    assert "a great deal more detail" not in output
+
+
+def test_an_accepted_shift_shows_the_feature_title_instead():
+    output = render(shift_table([make_shift(verdict="accepted", reason="")]), width=110)
+    assert "23.976 to 25" in output
