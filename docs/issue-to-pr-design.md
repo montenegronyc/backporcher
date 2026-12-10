@@ -13,7 +13,16 @@ shifts each sat ~70s on one ordinary tool call (`git commit`, `ruff format
 one-at-a-time would have been. Not reproduced by four parallel agents running a
 shell command, and not caused by the account, git config or the guard hook.
 Shift durations are now logged; watch them on the next parallel run.
-Steps 3 onwards are not built. Nothing below exists yet unless it
+Step 3 built the same day: a read-only planning agent writes
+`backporcher/state/plan.json` (`src/issue_plan.py`), ordered by
+`src/issue_order.py`; `issues … --plan-only` stops there, a saved plan for the
+same issues is reused, `--replan` and `--no-plan` override. Real run: sandbox
+issues 14 to 18 became PRs 19 to 22, all green on CI; #15 and #16 stacked on #14's
+branch, #16 waited for #15 (same file), #17 waited for #14 (both add a line to
+`__init__.py`), and the vague #18 was held with the planner's question. Not
+built from that section: `split` (sub-tasks of one issue), and rebasing a PR
+onto another when an overlap was not predicted (it is reported instead).
+Steps 4 onwards are not built. Nothing below exists yet unless it
 says "reused".
 
 ## What it is for

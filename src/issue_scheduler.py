@@ -1,9 +1,11 @@
 """Many issues at once: a thread per issue, held back by the shared limits.
 
-Build step 2 of docs/issue-to-pr-design.md. Every issue is cut from main and
-lands in its own PR, so issues are independent and simply run in parallel;
-working out which ones touch the same files (and should wait, or stack) is the
-planner's job, step 3.
+Build steps 2 and 3 of docs/issue-to-pr-design.md. Without a plan every issue
+is independent: cut from main, its own PR, all in parallel. With a plan
+(src/issue_plan.py, ordered by src/issue_order.py) an issue first waits for
+the issues it must follow, then starts from the base branch, or from its
+parent's branch when it is stacked. Waiting costs no agent slot: the slot is
+taken only when the issue actually starts.
 
 Threads, not processes: each worker spends its life waiting on a subprocess
 (the agent, the gate, git), so the GIL is never the bottleneck.
@@ -21,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .agent_health import AgentEnvironmentError
+from .feature_model import DEFAULT_DIFFICULTY
 from .issue_github import GitHubError, Issue
 from .issue_limits import (
     AUTO_AGENT_CAP,
@@ -30,6 +33,8 @@ from .issue_limits import (
     LimitEvent,
     default_gate_slots,
 )
+from .issue_order import IssueOrder, order_issues
+from .issue_plan import Plan
 from .issue_run import IssueResult, IssueRunner, Outcome, worktrees_root
 from .issue_worktree import WorktreeError
 from .project_config import ProjectConfig
@@ -110,6 +115,10 @@ class IssueScheduler:
         self.stop_reason = ""
         self._stop = threading.Event()
         self.board: StatusBoard | None = None
+        #: Pairs of PRs whose real diffs share files the plan did not predict.
+        self.unplanned_overlaps: list[tuple[int, int, list[str]]] = []
+        self._finished: dict[int, threading.Event] = {}
+        self._results: dict[int, IssueResult] = {}
         self.runner = runner_factory(
             config, emit=self.emit, agents=self.agents, gates=self.gates, on_stage=self._stage, stop=self._stop
         )
@@ -124,10 +133,47 @@ class IssueScheduler:
         if self.board is not None:
             self.board.set(number, stage)
 
-    def _one(self, issue: Issue) -> IssueResult:
+    def _one(self, issue: Issue, order: IssueOrder | None) -> IssueResult:
+        result = IssueResult(issue.number, Outcome.SKIPPED, reason="did not run")
+        try:
+            result = self._ordered(issue, order)
+        finally:
+            self._results[issue.number] = result
+            self._finished[issue.number].set()
+        return result
+
+    def _ordered(self, issue: Issue, order: IssueOrder | None) -> IssueResult:
+        """Wait for what the plan says comes first, then run from the right base."""
+        if order is None:
+            return self._started(issue)
+        number = issue.number
+        if order.unclear:
+            return self._skipped(number, f"the plan says this needs a human answer first: {order.unclear}")
+        if order.after:
+            self._stage(number, "waiting on " + ", ".join(f"#{n}" for n in order.after))
+        for earlier in order.after:
+            self._finished[earlier].wait()
+        if self._stop.is_set():
+            return self._skipped(number, "not started: the run was stopped")
+        missing = [n for n in order.needs_pr_from if self._results[n].outcome is not Outcome.PR_OPENED]
+        if missing:
+            listed = ", ".join(f"#{n}" for n in missing)
+            return self._skipped(number, f"builds on {listed}, which ended without a PR")
+        base = self._results[order.stack_on].branch if order.stack_on is not None else ""
+        return self._started(
+            issue, base=base, difficulty=order.difficulty or DEFAULT_DIFFICULTY, note="\n> ".join(order.notes)
+        )
+
+    def _skipped(self, number: int, reason: str) -> IssueResult:
+        result = IssueResult(number, Outcome.SKIPPED, reason=reason)
+        if self.board is not None:
+            self.board.set(number, result.outcome.value)
+        return result
+
+    def _started(self, issue: Issue, **choices) -> IssueResult:
         number = issue.number
         try:
-            result = self.runner.run(issue)
+            result = self.runner.run(issue, **choices)
         except AgentEnvironmentError as e:
             self.stop_reason = self.stop_reason or f"the agent could not run: {e}"
             self._stop.set()
@@ -141,8 +187,8 @@ class IssueScheduler:
             self.board.set(number, result.outcome.value, result.pr_url)
         return result
 
-    def run(self, numbers: list[int]) -> list[IssueResult]:
-        """Every issue, in parallel up to the limits. Results come back in input order."""
+    def run(self, numbers: list[int], plan: Plan | None = None) -> list[IssueResult]:
+        """Every issue, in parallel up to the limits and in the plan's order. Results come back in input order."""
         self.board = StatusBoard(self.config.features_path.parent / "state" / STATUS_FILENAME, numbers)
         self.emit(
             f"{len(numbers)} issue(s); agents start at {self.agents.limit} "
@@ -150,6 +196,9 @@ class IssueScheduler:
             f"gates at {self.gates.count}"
         )
         by_number: dict[int, IssueResult] = {}
+        orders = order_issues(plan, numbers) if plan is not None else {}
+        self._finished = {number: threading.Event() for number in numbers}
+        self._results = {}
         # Fetched one at a time, up front: a burst of parallel API calls is
         # what GitHub's abuse limits catch, and a bad number fails fast.
         issues: list[Issue] = []
@@ -158,11 +207,35 @@ class IssueScheduler:
                 issues.append(self.fetch(number))
             except GitHubError as e:
                 by_number[number] = IssueResult(number, Outcome.SKIPPED, reason=str(e))
+                self._results[number] = by_number[number]
+                self._finished[number].set()
                 self.board.set(number, Outcome.SKIPPED.value)
         # One thread per issue; the agent limiter decides how many do work.
         with ThreadPoolExecutor(max_workers=max(1, len(issues)), thread_name_prefix="issue") as pool:
-            futures = {pool.submit(self._one, issue): issue.number for issue in issues}
+            futures = {pool.submit(self._one, issue, orders.get(issue.number)): issue.number for issue in issues}
             for future in as_completed(futures):
                 result = future.result()
                 by_number[result.number] = result
+        self.unplanned_overlaps = find_unplanned_overlaps(by_number, orders)
         return [by_number[number] for number in numbers]
+
+
+def find_unplanned_overlaps(
+    results: dict[int, IssueResult], orders: dict[int, IssueOrder]
+) -> list[tuple[int, int, list[str]]]:
+    """PRs that changed the same files although nothing ordered them.
+
+    `touches` is a prediction; this checks it against what was really changed,
+    so a likely merge conflict is reported instead of found by the reviewer.
+    """
+    opened = sorted(n for n, r in results.items() if r.outcome is Outcome.PR_OPENED)
+    overlaps = []
+    for i, first in enumerate(opened):
+        for second in opened[i + 1 :]:
+            ordered = first in getattr(orders.get(second), "after", []) or second in getattr(
+                orders.get(first), "after", []
+            )
+            shared = sorted(set(results[first].files) & set(results[second].files))
+            if shared and not ordered:
+                overlaps.append((first, second, shared))
+    return overlaps

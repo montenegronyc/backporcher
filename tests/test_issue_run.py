@@ -347,10 +347,36 @@ def test_the_issues_command_runs_end_to_end_from_the_cli(world, monkeypatch, cap
         original_init(self, config, **kwargs)
 
     monkeypatch.setattr(IssueRunner, "__init__", scripted_init)
-    monkeypatch.setattr(sys, "argv", ["backporcher", "issues", "7", "--repo", str(world["clone"])])
+    planner = world["clone"].parent / "planner.py"
+    planner.write_text(
+        'print("```json")\nprint(\'{"issues": [{"number": 7, "touches": ["src/text.py"], "why": "w"}]}\')\nprint("```")\n'
+    )
+    real_run_planner = cli_issues.run_planner
+    monkeypatch.setattr(
+        cli_issues,
+        "run_planner",
+        lambda config, issues, model: real_run_planner(
+            config, issues, model=model, build_command=lambda p, m, s: [sys.executable, str(planner)]
+        ),
+    )
+    argv = ["backporcher", "issues", "7", "--repo", str(world["clone"])]
 
+    monkeypatch.setattr(sys, "argv", [*argv, "--plan-only"])
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+    assert exit_info.value.code == 0
+    out = capsys.readouterr().out
+    assert "Plan written to" in out and "starts at once" in out
+    assert not gh_calls(world) or all(call[:2] != ["pr", "create"] for call in gh_calls(world)), (
+        "plan-only codes nothing"
+    )
+
+    monkeypatch.setattr(cli_issues, "run_planner", lambda *a, **k: pytest.fail("the saved plan should be reused"))
+    monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit) as exit_info:
         main()
 
     assert exit_info.value.code == 0
-    assert "pull/101" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Using the saved plan" in out
+    assert "pull/101" in out

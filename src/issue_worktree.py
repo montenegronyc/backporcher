@@ -78,6 +78,9 @@ class IssueWorktree:
     def log_since(self, sha: str) -> str:
         return _git(self.path, "log", "--oneline", "--no-decorate", f"{sha}..HEAD").stdout.strip()
 
+    def files_since(self, sha: str) -> list[str]:
+        return _git(self.path, "diff", "--name-only", f"{sha}..HEAD").stdout.splitlines()
+
     def diffstat_since(self, sha: str) -> str:
         return _git(self.path, "diff", "--stat", f"{sha}..HEAD").stdout.strip()
 

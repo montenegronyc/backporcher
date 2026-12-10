@@ -65,6 +65,9 @@ DEFAULT_ISSUE_MAX_GATES = 0
 #: Every issue has a worktree, each with its own build output. Below this much
 #: free disk the run refuses to start.
 DEFAULT_ISSUE_MIN_FREE_GB = 20
+#: The planning agent reads every issue and the codebase once, so it gets the
+#: strongest coder model; a bad plan costs every issue after it.
+DEFAULT_PLANNER_MODEL = "opus"
 
 #: Paths an agent may not touch in any repo. The repo's own `protected` list is
 #: added to these, never substituted for them: an agent that can edit the gate
@@ -192,6 +195,7 @@ class IssuesConfig:
     #: 0 = half the CPU cores.
     max_gates: int = DEFAULT_ISSUE_MAX_GATES
     min_free_gb: int = DEFAULT_ISSUE_MIN_FREE_GB
+    planner_model: str = DEFAULT_PLANNER_MODEL
 
 
 @dataclass(frozen=True)
@@ -346,6 +350,7 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
         max_agents=_auto_or_positive(issues_table, "max_agents", "issues", DEFAULT_ISSUE_MAX_AGENTS),
         max_gates=_non_negative_int(issues_table, "max_gates", "issues", DEFAULT_ISSUE_MAX_GATES),
         min_free_gb=_non_negative_int(issues_table, "min_free_gb", "issues", DEFAULT_ISSUE_MIN_FREE_GB),
+        planner_model=_non_empty(issues_table, "planner_model", "issues", DEFAULT_PLANNER_MODEL),
     )
     if issues.branch_prefix in {issues.base_branch, f"{issues.base_branch}/"}:
         raise ProjectConfigError("[issues].branch_prefix must not name the base branch")

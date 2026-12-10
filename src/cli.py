@@ -62,6 +62,16 @@ def main():
     issues_parser = sub.add_parser("issues", help="Turn each named GitHub issue into its own pull request")
     issues_parser.add_argument("numbers", type=int, nargs="+", help="Issue numbers, worked in this order")
     issues_parser.add_argument("--repo", help="Repo root (default: search upward for backporcher.toml)")
+    planning = issues_parser.add_mutually_exclusive_group()
+    planning.add_argument(
+        "--plan-only",
+        action="store_true",
+        help="Write backporcher/state/plan.json and stop, so you can read or edit it",
+    )
+    planning.add_argument("--replan", action="store_true", help="Ignore a saved plan for these issues and plan again")
+    planning.add_argument(
+        "--no-plan", action="store_true", help="Skip planning: every issue runs at once, each from the base branch"
+    )
 
     # run
     run_parser = sub.add_parser("run", help="Run the orchestrator loop over the feature list")

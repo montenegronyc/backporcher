@@ -71,13 +71,17 @@ class IssueResult:
     branch: str = ""
     attempts: int = 0
     models: list[str] = field(default_factory=list)
+    #: The PR's target: the base branch, or the parent issue's branch when stacked.
+    base: str = ""
+    #: Files the PR changes, to catch overlaps the plan did not predict.
+    files: list[str] = field(default_factory=list)
 
 
-def model_for_attempt(config: ProjectConfig, attempt: int) -> str:
-    """Start at the default difficulty's tier and climb one per rejection."""
+def model_for_attempt(config: ProjectConfig, attempt: int, difficulty: str = DEFAULT_DIFFICULTY) -> str:
+    """Start at the difficulty's tier (the plan's guess) and climb one per rejection."""
     floor = MODEL_TIERS.index(config.agents.model_floor)
     ceil = MODEL_TIERS.index(config.agents.model_ceil)
-    start = min(max(DIFFICULTY_TIERS[DEFAULT_DIFFICULTY], floor), ceil)
+    start = min(max(DIFFICULTY_TIERS[difficulty], floor), ceil)
     return MODEL_TIERS[min(start + attempt - 1, ceil)]
 
 
@@ -101,10 +105,11 @@ def find_rejection(config: ProjectConfig, worktree: IssueWorktree, since: str, g
     return ""
 
 
-def pr_body(issue: Issue, worktree: IssueWorktree, config: ProjectConfig, result: IssueResult) -> str:
+def pr_body(issue: Issue, worktree: IssueWorktree, config: ProjectConfig, result: IssueResult, note: str = "") -> str:
     gate = "\n".join(f"- `{command}`" for _, command in config.gate.all_commands()) or "- (no gate configured)"
+    note_section = f"\n> {note}\n" if note else ""
     return f"""Closes #{issue.number}
-
+{note_section}
 ## What changed
 
 ```
@@ -117,7 +122,7 @@ def pr_body(issue: Issue, worktree: IssueWorktree, config: ProjectConfig, result
 
 ## Checked before opening
 
-The repo's gate ran green in a clean worktree off `{config.issues.base_branch}`:
+The repo's gate ran green in a clean worktree off `{result.base}`:
 
 {gate}
 
@@ -183,8 +188,15 @@ class IssueRunner:
         tmp.write_text(json.dumps(record, indent=2) + "\n")
         os.replace(tmp, path)
 
-    def run(self, issue: Issue) -> IssueResult:
-        """Take one issue as far as it will go. Raises AgentEnvironmentError to stop the run."""
+    def run(self, issue: Issue, *, base: str = "", difficulty: str = DEFAULT_DIFFICULTY, note: str = "") -> IssueResult:
+        """Take one issue as far as it will go. Raises AgentEnvironmentError to stop the run.
+
+        *base* is the branch to start from and to open the PR against: the
+        base branch, or for a stacked PR the parent issue's branch. *difficulty*
+        is the plan's guess, which picks the first model; *note* goes at the
+        top of the PR body (for example, "stacked on #12").
+        """
+        base = base or self.config.issues.base_branch
         if not issue.is_open:
             result = IssueResult(issue.number, Outcome.SKIPPED, reason=f"issue is {issue.state.lower()}")
             self._record(result)
@@ -196,17 +208,17 @@ class IssueRunner:
                 result = IssueResult(issue.number, Outcome.SKIPPED, reason="not started: the run was stopped")
                 self.on_stage(issue.number, result.outcome.value)
                 return result
-            return self._run_in_slot(issue)
+            return self._run_in_slot(issue, base, difficulty, note)
 
-    def _run_in_slot(self, issue: Issue) -> IssueResult:
+    def _run_in_slot(self, issue: Issue, base: str, difficulty: str, note: str) -> IssueResult:
         branch = branch_name(self.config.issues.branch_prefix, issue.number, issue.title)
         path = worktrees_root(self.config.root) / f"issue-{issue.number}"
         with self._repo_lock:
-            worktree = IssueWorktree.create(self.config.root, path, branch, self.config.issues.base_branch)
+            worktree = IssueWorktree.create(self.config.root, path, branch, base)
         self.emit(f"#{issue.number}: worktree on {branch} from {worktree.base_sha[:12]}")
-        result = IssueResult(issue.number, Outcome.GAVE_UP, branch=branch)
+        result = IssueResult(issue.number, Outcome.GAVE_UP, branch=branch, base=base)
         try:
-            self._work(issue, worktree, result)
+            self._work(issue, worktree, result, difficulty, note)
         finally:
             self._record(result)
             self.on_stage(issue.number, result.outcome.value)
@@ -215,14 +227,14 @@ class IssueRunner:
                     worktree.remove()
         return result
 
-    def _work(self, issue: Issue, worktree: IssueWorktree, result: IssueResult) -> None:
+    def _work(self, issue: Issue, worktree: IssueWorktree, result: IssueResult, difficulty: str, note: str) -> None:
         config = self._worktree_config(worktree)
         self.on_stage(issue.number, "checking base")
         with self.gates.slot():
             base_failure = run_gate(config, worktree.path)
         if base_failure is not None:
             result.outcome = Outcome.BASE_RED
-            result.reason = f"{self.config.issues.base_branch} fails [{base_failure.stage}] {base_failure.command}"
+            result.reason = f"{result.base} fails [{base_failure.stage}] {base_failure.command}"
             return
         if not worktree.is_clean():
             result.outcome = Outcome.BASE_RED
@@ -235,7 +247,7 @@ class IssueRunner:
         rate_limits_in_a_row = 0
         while attempt < self.config.issues.attempts:
             attempt += 1
-            model = model_for_attempt(self.config, attempt)
+            model = model_for_attempt(self.config, attempt, difficulty)
             result.attempts, result.models = attempt, [*result.models, model]
             self.emit(f"#{issue.number}: attempt {attempt}/{self.config.issues.attempts} on {model}")
             self.on_stage(issue.number, f"coding ({model}, {attempt}/{self.config.issues.attempts})")
@@ -278,7 +290,7 @@ class IssueRunner:
             self.on_stage(issue.number, "gate")
             rejection = find_rejection(config, worktree, start, gate_slot=self.gates.slot)
             if not rejection:
-                self._publish(issue, worktree, result)
+                self._publish(issue, worktree, result, note)
                 return
             self.emit(f"#{issue.number}: attempt {attempt} rejected: {rejection.splitlines()[0]}")
             worktree.roll_back_to(start)
@@ -287,15 +299,16 @@ class IssueRunner:
         result.outcome = Outcome.GAVE_UP
         result.reason = previous_failure.splitlines()[0] if previous_failure else "no attempts were made"
 
-    def _publish(self, issue: Issue, worktree: IssueWorktree, result: IssueResult) -> None:
+    def _publish(self, issue: Issue, worktree: IssueWorktree, result: IssueResult, note: str) -> None:
         self.on_stage(issue.number, "opening PR")
         with self._repo_lock:
             push_branch(worktree.path, worktree.branch, self.config.issues.branch_prefix)
         body_file = self.state_dir / ISSUES_STATE_DIRNAME / f"{issue.number}-pr-body.md"
-        body_file.write_text(pr_body(issue, worktree, self.config, result))
+        result.files = worktree.files_since(worktree.base_sha)
+        body_file.write_text(pr_body(issue, worktree, self.config, result, note))
         result.pr_url = open_pr(
             self.config.root,
-            base=self.config.issues.base_branch,
+            base=result.base,
             branch=worktree.branch,
             title=issue.title,
             body_file=body_file,
