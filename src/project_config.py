@@ -29,6 +29,13 @@ CONFIG_FILENAME = "backporcher.toml"
 #: src/features.py — one ordering, one place.
 MODEL_TIERS: tuple[str, ...] = ("haiku", "sonnet", "opus")
 
+#: The adversarial evaluator's model. Deliberately outside MODEL_TIERS: coders
+#: climb a ladder, the evaluator never starts low. It runs every `eval_every`
+#: passes, so the strongest model costs little here and is the only one that
+#: finds the vacuous test. `fable` is the Claude CLI's alias for the latest
+#: Fable; the Shipular harness moved its evaluator there (commit 2853fce).
+DEFAULT_EVALUATOR_MODEL = "fable"
+
 #: Where a repo's feature list lives unless it says otherwise.
 DEFAULT_FEATURES_FILE = "backporcher/features.json"
 
@@ -43,6 +50,24 @@ DEFAULT_EVAL_EVERY = 8
 DEFAULT_STALL_MAX = 4
 #: Serial by default. Parallelism is opt-in per repo (`--parallel` overrides).
 DEFAULT_MAX_PARALLEL = 1
+
+#: `backporcher issues`: one budget per issue, spent on whatever fails. See
+#: docs/issue-to-pr-design.md, "Decisions".
+DEFAULT_ISSUE_ATTEMPTS = 5
+#: Every branch the issue runner creates starts with this, and it refuses to
+#: push any branch that does not.
+DEFAULT_ISSUE_BRANCH_PREFIX = "backporcher/issue-"
+DEFAULT_ISSUE_BASE_BRANCH = "main"
+#: "auto" adapts to the account's rate limits (src/issue_limits.py); a number fixes it.
+DEFAULT_ISSUE_MAX_AGENTS = "auto"
+#: 0 means half the CPU cores.
+DEFAULT_ISSUE_MAX_GATES = 0
+#: Every issue has a worktree, each with its own build output. Below this much
+#: free disk the run refuses to start.
+DEFAULT_ISSUE_MIN_FREE_GB = 20
+#: The planning agent reads every issue and the codebase once, so it gets the
+#: strongest coder model; a bad plan costs every issue after it.
+DEFAULT_PLANNER_MODEL = "opus"
 
 #: Paths an agent may not touch in any repo. The repo's own `protected` list is
 #: added to these, never substituted for them: an agent that can edit the gate
@@ -141,6 +166,11 @@ class AgentsConfig:
     model_floor: str = MODEL_TIERS[0]
     model_ceil: str = MODEL_TIERS[-1]
     max_parallel: int = DEFAULT_MAX_PARALLEL
+    evaluator_model: str = DEFAULT_EVALUATOR_MODEL
+    #: Extra Claude Code permission rules, added to src/agent_permissions.py's
+    #: defaults. `deny` can only add: a repo cannot re-allow `git push`.
+    allow: tuple[str, ...] = ()
+    deny: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,6 +184,21 @@ class FeaturesConfig:
 
 
 @dataclass(frozen=True)
+class IssuesConfig:
+    """`backporcher issues`: how each issue becomes a branch and a PR."""
+
+    attempts: int = DEFAULT_ISSUE_ATTEMPTS
+    branch_prefix: str = DEFAULT_ISSUE_BRANCH_PREFIX
+    base_branch: str = DEFAULT_ISSUE_BASE_BRANCH
+    #: None = "auto".
+    max_agents: int | None = None
+    #: 0 = half the CPU cores.
+    max_gates: int = DEFAULT_ISSUE_MAX_GATES
+    min_free_gb: int = DEFAULT_ISSUE_MIN_FREE_GB
+    planner_model: str = DEFAULT_PLANNER_MODEL
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     """A repo's `backporcher.toml`, parsed and validated."""
 
@@ -163,6 +208,7 @@ class ProjectConfig:
     guard: GuardConfig = field(default_factory=GuardConfig)
     agents: AgentsConfig = field(default_factory=AgentsConfig)
     features: FeaturesConfig = field(default_factory=FeaturesConfig)
+    issues: IssuesConfig = field(default_factory=IssuesConfig)
 
     @property
     def features_path(self) -> Path:
@@ -202,6 +248,29 @@ def _tier(table: dict, key: str, section: str, default: str) -> str:
     if raw not in MODEL_TIERS:
         raise ProjectConfigError(f"[{section}].{key} must be one of {', '.join(MODEL_TIERS)} (got {raw!r})")
     return raw
+
+
+def _auto_or_positive(table: dict, key: str, section: str, default: str) -> int | None:
+    value = table.get(key, default)
+    if value == "auto":
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ProjectConfigError(f'[{section}].{key} must be "auto" or a positive integer (got {value!r})')
+    return value
+
+
+def _non_negative_int(table: dict, key: str, section: str, default: int) -> int:
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ProjectConfigError(f"[{section}].{key} must be a non-negative integer (got {value!r})")
+    return value
+
+
+def _non_empty(table: dict, key: str, section: str, default: str) -> str:
+    value = table.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise ProjectConfigError(f"[{section}].{key} must be a non-empty string")
+    return value
 
 
 def _table(data: dict, key: str) -> dict:
@@ -247,11 +316,17 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
     backend = agents_table.get("default_backend", "claude")
     if not isinstance(backend, str) or not backend:
         raise ProjectConfigError("[agents].default_backend must be a non-empty string")
+    evaluator_model = agents_table.get("evaluator_model", DEFAULT_EVALUATOR_MODEL)
+    if not isinstance(evaluator_model, str) or not evaluator_model:
+        raise ProjectConfigError("[agents].evaluator_model must be a non-empty model name or alias")
     agents = AgentsConfig(
         default_backend=backend,
         model_floor=floor,
         model_ceil=ceil,
         max_parallel=_positive_int(agents_table, "max_parallel", "agents", DEFAULT_MAX_PARALLEL),
+        evaluator_model=evaluator_model,
+        allow=_string_list(agents_table, "allow", "agents"),
+        deny=_string_list(agents_table, "deny", "agents"),
     )
 
     features_table = _table(data, "features")
@@ -267,6 +342,19 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
         stall_max=_positive_int(features_table, "stall_max", "features", DEFAULT_STALL_MAX),
     )
 
+    issues_table = _table(data, "issues")
+    issues = IssuesConfig(
+        attempts=_positive_int(issues_table, "attempts", "issues", DEFAULT_ISSUE_ATTEMPTS),
+        branch_prefix=_non_empty(issues_table, "branch_prefix", "issues", DEFAULT_ISSUE_BRANCH_PREFIX),
+        base_branch=_non_empty(issues_table, "base_branch", "issues", DEFAULT_ISSUE_BASE_BRANCH),
+        max_agents=_auto_or_positive(issues_table, "max_agents", "issues", DEFAULT_ISSUE_MAX_AGENTS),
+        max_gates=_non_negative_int(issues_table, "max_gates", "issues", DEFAULT_ISSUE_MAX_GATES),
+        min_free_gb=_non_negative_int(issues_table, "min_free_gb", "issues", DEFAULT_ISSUE_MIN_FREE_GB),
+        planner_model=_non_empty(issues_table, "planner_model", "issues", DEFAULT_PLANNER_MODEL),
+    )
+    if issues.branch_prefix in {issues.base_branch, f"{issues.base_branch}/"}:
+        raise ProjectConfigError("[issues].branch_prefix must not name the base branch")
+
     return ProjectConfig(
         name=name,
         root=root,
@@ -274,6 +362,7 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
         guard=guard,
         agents=agents,
         features=features,
+        issues=issues,
     )
 
 
