@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import sys
 
+from rich.markup import escape
+
 from .agent_health import check_claude_ready
 from .cli_render import console
 from .cli_run import LOG_DATE_FORMAT, LOG_FORMAT, _resolve_config
@@ -59,7 +61,7 @@ def cmd_issues(args):
     problems = _preflight(config)
     if problems:
         for problem in problems:
-            out.print(f"[failure]Preflight:[/failure] {problem}")
+            out.print(f"[failure]Preflight:[/failure] {escape(problem)}")
         sys.exit(1)
 
     scheduler = IssueScheduler(

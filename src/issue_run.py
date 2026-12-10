@@ -267,6 +267,9 @@ class IssueRunner:
                 raise AgentEnvironmentError(shift.environment_problem)
             rate_limits_in_a_row = 0
             self.agents.shift_succeeded()
+            # Logged so a stall shows up in the run log, not only in transcripts
+            # (four parallel shifts once each sat 70s on one tool call).
+            self.emit(f"#{issue.number}: attempt {attempt} finished in {shift.duration_seconds:.0f}s")
             if shift.self_reported_blocked:
                 worktree.roll_back_to(start)
                 result.outcome, result.reason = Outcome.BLOCKED, shift.blocked_reason

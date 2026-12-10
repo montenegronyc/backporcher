@@ -4,7 +4,16 @@ Status: **step 1 built** (2026-12-10): `backporcher issues N…` takes each issu
 to a gate-checked PR, one at a time (`src/issue_run.py`). First real run, on
 the private `backporcher-sandbox` repo: issue 1 became PR 3 (green on its CI),
 and the deliberately vague issue 2 came back BLOCKED with a precise question.
-Steps 2 onwards are not built. Nothing below exists yet unless it
+Step 2 built the same day: issues run in parallel under adaptive agent and
+gate limits (`src/issue_scheduler.py`, `src/issue_limits.py`). Real run: five
+sandbox issues became five PRs (9 to 13), all green on CI, four agents at once,
+the limit rising to five. **Open question from that run:** the four parallel
+shifts each sat ~70s on one ordinary tool call (`git commit`, `ruff format
+--check`), all released within the same second, so the run was no faster than
+one-at-a-time would have been. Not reproduced by four parallel agents running a
+shell command, and not caused by the account, git config or the guard hook.
+Shift durations are now logged; watch them on the next parallel run.
+Steps 3 onwards are not built. Nothing below exists yet unless it
 says "reused".
 
 ## What it is for
@@ -219,7 +228,7 @@ GitHub repo with CI (see the open questions).
 1. **Branch and PR.** *(Done 2026-12-10.)* Worktree, code, gate, push, open PR, for one issue at a
    time. No review, no CI. Done when a real issue on the throwaway repo becomes
    a PR. This is the unit everything else runs many copies of.
-2. **Parallel.** The scheduler with its four limits, rate-limit back-off and the
+2. **Parallel.** *(Done 2026-12-10, one open performance question above.)* The scheduler with its four limits, rate-limit back-off and the
    live table. Done when five independent issues run at once and each ends in
    its own PR.
 3. **Planning.** The planning agent, `plan.json`, serialising overlapping issues
