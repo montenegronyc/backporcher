@@ -153,7 +153,8 @@ def repo(tmp_path) -> Path:
 
     (root / "backporcher.toml").write_text(TOML)
     (root / "PROTECTED.md").write_text("Do not edit this.\n")
-    (root / ".gitignore").write_text("backporcher/state/\n")
+    # As `backporcher init` writes it; see the same line in test_gate.py.
+    (root / ".gitignore").write_text("backporcher/state/\n__pycache__/\n")
     (root / "src").mkdir()
     (root / "src" / "__init__.py").write_text("")
     (root / "src" / "widget.py").write_text("")

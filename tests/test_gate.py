@@ -107,7 +107,10 @@ def repo(tmp_path) -> Path:
 
     write(root, "backporcher.toml", TOML)
     write(root, "PROTECTED.md", "Do not edit this.\n")
-    write(root, ".gitignore", "backporcher/state/\n")
+    # As `backporcher init` writes it. Without __pycache__/ the gate's own
+    # pytest run dirties the tree wherever bytecode is written (CI, not a
+    # shell with PYTHONDONTWRITEBYTECODE set).
+    write(root, ".gitignore", "backporcher/state/\n__pycache__/\n")
     write(root, "src/__init__.py", "")
     write(root, "src/widget.py", "def add(a, b):\n    return a + b\n")
     write(
