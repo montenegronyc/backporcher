@@ -121,9 +121,11 @@ gate runs on N-1.
 
 ## Phase 4 — polish (not built)
 
-`textual` TUI, `backporcher init` with build-system detection, and feeding
-`repo_intel`'s success/failure history into the agent prompt alongside the
-harness's per-feature failure log.
+`textual` TUI, and feeding `repo_intel`'s success/failure history into the
+agent prompt alongside the harness's per-feature failure log.
+(`backporcher init` with build-system detection landed 2026-12-10, along with
+per-shift permission lists, a configurable evaluator model and the sign-in
+preflight — the gaps between "ported" and "usable on another repo".)
 
 ## What is deliberately kept
 

@@ -144,8 +144,14 @@ pip install -e .
 Then, in the repo you want built:
 
 ```bash
+# 0. Agents run headless as the `claude` CLI. Its sign-in must outlast the run:
+claude setup-token        # a long-lived token for unattended runs
+
 # 1. Describe how to build and test it, and what agents must not touch.
-#    (Write backporcher.toml by hand for now — `backporcher init` is not built yet.)
+#    init detects cargo/go/npm/pnpm/yarn/pytest/ruff/swift/swiftlint and leaves
+#    a TODO for what it cannot pin down (an Xcode scheme). Run the gate by hand
+#    once and commit the file.
+backporcher init
 
 # 2. Write the feature list, then edit it. This is the part that decides
 #    whether the run is any good.
@@ -163,7 +169,26 @@ backporcher run
 
 `run` refuses to start unless the project gate is already green — from a red
 baseline the first shift is rejected for breakage it did not cause, and so is
-every shift after it.
+every shift after it. It also refuses when the `claude` CLI is not signed in,
+and stops (refunding the attempt) if a sign-in or usage limit kills a shift
+mid-run: those shifts never ran, so they are not judged.
+
+### What an agent may run
+
+Each shift runs under a generated permission list (`src/agent_permissions.py`).
+Read-only shell, `git add`/`commit` and every `[gate]` command's tool are
+allowed without asking; `git push`/`reset`/`checkout`/`stash`, `curl`, `gh`
+and web fetches are always denied. A repo adds to both in `[agents]`:
+
+```toml
+[agents]
+allow = ["Bash(ffprobe:*)"]
+deny = ["Bash(xcrun simctl erase:*)"]
+evaluator_model = "fable"   # the adversarial reviewer; never on the coder ladder
+```
+
+The deny list is a speed bump, not a wall — anything that runs code can reach a
+denied command indirectly. The wall is the gate's integrity check and rollback.
 
 To work from GitHub issues instead of a hand-written list:
 
@@ -248,7 +273,6 @@ Named here so the gap is visible rather than discovered:
 
 - **Parallel scheduling.** `--parallel N` is accepted and declines. One feature
   at a time for now.
-- **`backporcher init`.** Write `backporcher.toml` by hand.
 - **A TUI.** `status` and `plan --show` are the views.
 - **Stack detection and per-repo learnings in the shift prompt.** The machinery
   exists in `repo_intel.py` but is not yet wired into the harness prompt.

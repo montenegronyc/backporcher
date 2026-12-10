@@ -126,6 +126,13 @@ elif scenario == "self-block":
     print("I cannot tell which frame rate is intended.")
     print("BLOCKED: the behavior does not say whether 29.97 means drop-frame")
 
+elif scenario == "signed-out":
+    # Verbatim from the first real run on a fresh repo (2026-12-10). Starts
+    # writing first, so the test can see the half-work rolled back.
+    write("src/widget.py", "def a():\\n    return 1\\n")
+    print("Failed to authenticate: OAuth session expired and could not be refreshed")
+    sys.exit(1)
+
 else:
     sys.exit("unknown scenario: " + scenario)
 """
@@ -518,3 +525,30 @@ def test_a_failing_recorder_does_not_stop_the_run(repo, agent_script):
     summary = orchestrator.run(max_iterations=1)
 
     assert summary.accepted == 1
+
+
+# MARK: - The agent could not run
+
+
+def test_a_signed_out_agent_stops_the_run_instead_of_charging_no_ops(repo, agent_script):
+    orchestrator, calls, events = make(repo, agent_script, ["signed-out"] * 5)
+    orchestrator.preflight()
+
+    summary = orchestrator.run(max_iterations=5)
+
+    assert len(calls) == 1, "one failed sign-in is enough to know; do not spend more shifts"
+    assert summary.no_ops == 0
+    assert "could not run" in summary.stop_reason
+    assert "claude auth login" in summary.stop_reason
+    assert any("STOP" in e for e in events)
+
+
+def test_a_signed_out_shift_gives_back_its_attempt_and_its_half_work(repo, agent_script):
+    orchestrator, _, _ = make(repo, agent_script, ["signed-out"])
+    orchestrator.preflight()
+
+    orchestrator.run(max_iterations=1)
+
+    feature = next(f for f in orchestrator.store.load() if f.id == "A-001")
+    assert orchestrator.store.attempt_count(feature.id) == 0
+    assert orchestrator.gate.is_tree_clean()

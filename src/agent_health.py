@@ -1,0 +1,77 @@
+"""Is the agent able to work at all? Separate from whether its work is good.
+
+A shift can fail because the work was wrong, which the gate judges, or because
+the agent never ran: its sign-in expired, the account hit a usage limit, the
+binary is missing. The second kind must never be judged. Treated as a NO-OP it
+charges the feature an attempt and counts towards the stall limit, so an expired
+sign-in at 2 a.m. quietly marks every feature as "tried and failed" until the
+run stalls out — found on the first real run on a fresh repo (2026-12-10), when
+the CLI's OAuth session had lapsed and four shifts would have burned that way.
+
+So: check before the run starts, and if it happens mid-run anyway, refund the
+attempt and stop loudly. The run is resumable; the attempts are not.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+
+#: Output fragments that mean the agent could not run, and what to do about it.
+#: Lowercased; matched as substrings of the agent's whole output, and only when
+#: it exited non-zero, so a feature *about* authentication cannot trip them.
+ENVIRONMENT_FAILURES: tuple[tuple[str, str], ...] = (
+    ("failed to authenticate", "The agent CLI is not signed in."),
+    ("oauth session expired", "The agent CLI's sign-in has expired."),
+    ("invalid api key", "The agent CLI's API key was rejected."),
+    ("usage limit reached", "The account hit its usage limit."),
+    ("credit balance is too low", "The account is out of credit."),
+)
+
+#: How to fix a sign-in for an unattended run. `setup-token` issues a
+#: long-lived token, which is what a run that outlives a login session needs.
+SIGN_IN_ADVICE = "Run `claude auth login` (or `claude setup-token` for unattended runs), then start the run again."
+
+#: Seconds to wait for `claude auth status`. It reads local files; anything
+#: slower means the CLI itself is wedged.
+AUTH_STATUS_TIMEOUT_SECONDS = 30
+
+
+class AgentEnvironmentError(Exception):
+    """The agent could not run. Stop the run; do not judge the shift."""
+
+
+def environment_failure(exit_code: int, output: str) -> str | None:
+    """Why the agent could not run, or None if it ran (well or badly)."""
+    if exit_code == 0:
+        return None
+    lowered = output.lower()
+    for fragment, meaning in ENVIRONMENT_FAILURES:
+        if fragment in lowered:
+            return f"{meaning} {SIGN_IN_ADVICE}"
+    if "could not launch" in lowered:
+        return f"The agent could not be started: {output.strip().splitlines()[-1]}"
+    return None
+
+
+def check_claude_signed_in(env: dict[str, str]) -> str | None:
+    """None if `claude` reports a sign-in, else why not and what to do."""
+    try:
+        result = subprocess.run(
+            ["claude", "auth", "status"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=AUTH_STATUS_TIMEOUT_SECONDS,
+        )
+    except FileNotFoundError:
+        return "The `claude` CLI is not on PATH."
+    except subprocess.TimeoutExpired:
+        return f"`claude auth status` did not answer within {AUTH_STATUS_TIMEOUT_SECONDS}s."
+    try:
+        logged_in = bool(json.loads(result.stdout).get("loggedIn"))
+    except (json.JSONDecodeError, AttributeError):
+        logged_in = result.returncode == 0
+    if logged_in:
+        return None
+    return f"The `claude` CLI is not signed in. {SIGN_IN_ADVICE}"
