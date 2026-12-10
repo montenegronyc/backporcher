@@ -287,6 +287,17 @@ def test_preflight_warns_about_an_empty_gate(repo, agent_script):
     assert any("[gate] in backporcher.toml is empty" in e for e in events)
 
 
+def test_preflight_refuses_a_gate_that_leaves_untracked_files(repo, agent_script):
+    gate = """test = ["python3 -c \\"open('junk.log', 'w').close()\\"", "python3 -m pytest -q tests"]"""
+    (repo / "backporcher.toml").write_text(TOML.replace('test = ["python3 -m pytest -q tests"]', gate))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "a messy gate")
+    orchestrator, _, _ = make(repo, agent_script, [])
+
+    with pytest.raises(PreflightError, match="junk.log"):
+        orchestrator.preflight()
+
+
 # MARK: - The loop
 
 

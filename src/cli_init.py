@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .cli_render import console
 from .project_config import CONFIG_FILENAME, ProjectConfigError, load_project_config
-from .project_init import detect_gate, ensure_state_ignored, render_config
+from .project_init import detect_gate, ensure_ignored, ignore_lines_for, render_config
 
 
 def cmd_init(args):
@@ -30,13 +30,13 @@ def cmd_init(args):
     except ProjectConfigError as e:
         out.print(f"[failure]init wrote a config that does not load: {e}[/failure]")
         sys.exit(1)
-    ignored = ensure_state_ignored(root)
+    ignored = ensure_ignored(root, ignore_lines_for(gate))
 
     out.print(f"Wrote [accent]{target}[/accent] (detected: {', '.join(gate.stacks) or 'nothing'})")
     for stage, commands in (("build", gate.build), ("test", gate.test), ("lint", gate.lint)):
         out.print(f"  {stage:<5} {', '.join(commands) or '[muted]none[/muted]'}")
     if ignored:
-        out.print("Added [accent]backporcher/state/[/accent] to .gitignore")
+        out.print(f"Added to .gitignore: [accent]{' '.join(ignored)}[/accent]")
     for todo in gate.todos:
         out.print(f"[failure]TODO[/failure] {todo}")
     out.print()

@@ -166,6 +166,15 @@ class Orchestrator:
         # shift is rejected for breakage it did not cause, and every shift after
         # it too.
         baseline = self._ensure_baseline(skip_gate=skip_baseline_gate)
+        # A gate that leaves files behind (__pycache__/, target/) makes every
+        # shift look unfinished, so every shift is rejected for the gate's own
+        # mess. Found on the first real run on a fresh repo (2026-12-10).
+        if not self.gate.is_tree_clean():
+            leftovers = self.gate._git("status", "--short").stdout.strip()
+            raise PreflightError(
+                "Running the gate left files that git does not ignore, so every shift would be "
+                "rejected as unfinished. Add them to .gitignore and commit:\n" + leftovers[:1000]
+            )
         self._emit(f"Baseline is {baseline[:12]} on branch {branch}")
         return baseline
 

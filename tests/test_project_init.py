@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from src.project_config import load_project_config
-from src.project_init import detect_gate, ensure_state_ignored, render_config
+from src.project_init import detect_gate, ensure_ignored, ignore_lines_for, render_config
 
 
 def make(root: Path, files: dict[str, str]) -> Path:
@@ -74,13 +74,17 @@ def test_the_written_config_loads_and_keeps_the_detected_gate(tmp_path):
     assert config.agents.evaluator_model == "fable"
 
 
-def test_the_state_directory_is_gitignored_once(tmp_path):
+def test_the_state_directory_and_build_junk_are_gitignored_once(tmp_path):
     (tmp_path / ".gitignore").write_text("target/")  # no trailing newline
-    assert ensure_state_ignored(tmp_path) is True
-    assert ensure_state_ignored(tmp_path) is False
+    gate = detect_gate(make(tmp_path, {"pyproject.toml": "[project]\nname='a'\n", "Cargo.toml": ""}))
+    added = ensure_ignored(tmp_path, ignore_lines_for(gate))
+    assert "backporcher/state/" in added
+    assert "__pycache__/" in added
+    assert "target/" not in added, "already there"
+    assert ensure_ignored(tmp_path, ignore_lines_for(gate)) == []
     lines = (tmp_path / ".gitignore").read_text().splitlines()
     assert lines[0] == "target/"
-    assert lines.count("backporcher/state/") == 1
+    assert lines.count("__pycache__/") == 1
 
 
 def run_init(root: Path, *extra: str) -> subprocess.CompletedProcess:

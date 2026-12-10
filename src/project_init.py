@@ -166,15 +166,34 @@ stall_max = 4
 #: never committed. See "Where state lives" in backporcher's CLAUDE.md.
 STATE_IGNORE_LINE = "backporcher/state/"
 
+#: What each stack's gate leaves behind. Untracked, any of these makes every
+#: shift look unfinished and get rejected; preflight refuses such a repo, and
+#: init heads it off for the stacks it recognises.
+BUILD_ARTIFACTS: dict[str, tuple[str, ...]] = {
+    "python": ("__pycache__/", ".pytest_cache/", ".ruff_cache/"),
+    "rust": ("target/",),
+    "node": ("node_modules/",),
+    "swift": (".build/",),
+}
 
-def ensure_state_ignored(root: Path) -> bool:
-    """Add the run-state directory to *root*'s .gitignore. True if it changed."""
+
+def ignore_lines_for(gate: DetectedGate) -> list[str]:
+    """The .gitignore lines a repo with these stacks needs for a clean gate."""
+    lines = [STATE_IGNORE_LINE]
+    for stack in gate.stacks:
+        lines.extend(BUILD_ARTIFACTS.get(stack, ()))
+    return lines
+
+
+def ensure_ignored(root: Path, lines: list[str]) -> list[str]:
+    """Append whichever of *lines* *root*'s .gitignore lacks. Returns those added."""
     gitignore = root / ".gitignore"
     existing = gitignore.read_text() if gitignore.exists() else ""
-    if any(line.strip() == STATE_IGNORE_LINE for line in existing.splitlines()):
-        return False
+    present = {line.strip() for line in existing.splitlines()}
+    missing = [line for line in lines if line not in present]
+    if not missing:
+        return []
     separator = "" if not existing or existing.endswith("\n") else "\n"
-    gitignore.write_text(
-        f"{existing}{separator}\n# backporcher run state (survives a rejected shift's git reset)\n{STATE_IGNORE_LINE}\n"
-    )
-    return True
+    block = "\n".join(missing)
+    gitignore.write_text(f"{existing}{separator}\n# added by backporcher init\n{block}\n")
+    return missing
