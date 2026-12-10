@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import notifications
-from .agent_health import AgentEnvironmentError, check_claude_signed_in
+from .agent_health import AgentEnvironmentError, check_claude_ready
 from .constants import clean_agent_env
 from .evaluator import run_evaluation
 from .feature_model import FeatureError
@@ -154,7 +154,7 @@ class Orchestrator:
         # An agent that cannot sign in turns every shift into a charged no-op.
         # Only the real CLI is checked: an injected build_command is a test.
         if self.build_command is None and self.agent_name == "claude":
-            problem = check_claude_signed_in(clean_agent_env())
+            problem = check_claude_ready(clean_agent_env())
             if problem:
                 raise PreflightError(problem)
 

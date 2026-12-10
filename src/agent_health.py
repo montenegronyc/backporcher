@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 
 #: Output fragments that mean the agent could not run, and what to do about it.
 #: Lowercased; matched as substrings of the agent's whole output, and only when
@@ -36,6 +37,14 @@ SIGN_IN_ADVICE = "Run `claude auth login` (or `claude setup-token` for unattende
 #: slower means the CLI itself is wedged.
 AUTH_STATUS_TIMEOUT_SECONDS = 30
 
+#: The cheapest request that proves the sign-in works. `auth status` only says
+#: a token is *set*: a revoked one still reads `loggedIn: true` (seen
+#: 2026-12-10), and the run would discover it one shift later.
+PROBE_MODEL = "haiku"
+PROBE_PROMPT = "Reply with the single word: ready"
+#: A round trip, not a read: allow for a cold start and a slow network.
+PROBE_TIMEOUT_SECONDS = 120
+
 
 class AgentEnvironmentError(Exception):
     """The agent could not run. Stop the run; do not judge the shift."""
@@ -52,6 +61,40 @@ def environment_failure(exit_code: int, output: str) -> str | None:
     if "could not launch" in lowered:
         return f"The agent could not be started: {output.strip().splitlines()[-1]}"
     return None
+
+
+def check_claude_ready(env: dict[str, str]) -> str | None:
+    """None if `claude` is signed in AND can answer a request, else why not."""
+    return check_claude_signed_in(env) or check_claude_answers(env)
+
+
+def check_claude_answers(env: dict[str, str]) -> str | None:
+    """Send one tiny real request. None if it is answered.
+
+    Run from an empty directory, so the probe loads no project's CLAUDE.md,
+    hooks or settings: it costs a few tokens and tests only the sign-in.
+    """
+    with tempfile.TemporaryDirectory(prefix="backporcher-probe-") as empty_dir:
+        try:
+            result = subprocess.run(
+                ["claude", "-p", "--model", PROBE_MODEL, PROBE_PROMPT],
+                cwd=empty_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=PROBE_TIMEOUT_SECONDS,
+            )
+        except FileNotFoundError:
+            return "The `claude` CLI is not on PATH."
+        except subprocess.TimeoutExpired:
+            return f"A one-word test request to `claude` got no answer within {PROBE_TIMEOUT_SECONDS}s."
+    if result.returncode == 0:
+        return None
+    output = (result.stdout or "") + (result.stderr or "")
+    return environment_failure(result.returncode, output) or (
+        f"A one-word test request to `claude` failed (exit {result.returncode}): "
+        f"{output.strip().splitlines()[-1] if output.strip() else 'no output'}"
+    )
 
 
 def check_claude_signed_in(env: dict[str, str]) -> str | None:
