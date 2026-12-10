@@ -29,6 +29,13 @@ CONFIG_FILENAME = "backporcher.toml"
 #: src/features.py — one ordering, one place.
 MODEL_TIERS: tuple[str, ...] = ("haiku", "sonnet", "opus")
 
+#: The adversarial evaluator's model. Deliberately outside MODEL_TIERS: coders
+#: climb a ladder, the evaluator never starts low. It runs every `eval_every`
+#: passes, so the strongest model costs little here and is the only one that
+#: finds the vacuous test. `fable` is the Claude CLI's alias for the latest
+#: Fable; the Shipular harness moved its evaluator there (commit 2853fce).
+DEFAULT_EVALUATOR_MODEL = "fable"
+
 #: Where a repo's feature list lives unless it says otherwise.
 DEFAULT_FEATURES_FILE = "backporcher/features.json"
 
@@ -141,6 +148,11 @@ class AgentsConfig:
     model_floor: str = MODEL_TIERS[0]
     model_ceil: str = MODEL_TIERS[-1]
     max_parallel: int = DEFAULT_MAX_PARALLEL
+    evaluator_model: str = DEFAULT_EVALUATOR_MODEL
+    #: Extra Claude Code permission rules, added to src/agent_permissions.py's
+    #: defaults. `deny` can only add: a repo cannot re-allow `git push`.
+    allow: tuple[str, ...] = ()
+    deny: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -247,11 +259,17 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
     backend = agents_table.get("default_backend", "claude")
     if not isinstance(backend, str) or not backend:
         raise ProjectConfigError("[agents].default_backend must be a non-empty string")
+    evaluator_model = agents_table.get("evaluator_model", DEFAULT_EVALUATOR_MODEL)
+    if not isinstance(evaluator_model, str) or not evaluator_model:
+        raise ProjectConfigError("[agents].evaluator_model must be a non-empty model name or alias")
     agents = AgentsConfig(
         default_backend=backend,
         model_floor=floor,
         model_ceil=ceil,
         max_parallel=_positive_int(agents_table, "max_parallel", "agents", DEFAULT_MAX_PARALLEL),
+        evaluator_model=evaluator_model,
+        allow=_string_list(agents_table, "allow", "agents"),
+        deny=_string_list(agents_table, "deny", "agents"),
     )
 
     features_table = _table(data, "features")

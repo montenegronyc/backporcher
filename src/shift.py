@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .agent_health import environment_failure
+from .agent_permissions import agent_permissions
 from .constants import clean_agent_env
 from .feature_model import Feature
 from .project_config import ProjectConfig
@@ -50,6 +52,9 @@ class ShiftResult:
     duration_seconds: float
     blocked_reason: str = ""
     output_tail: str = ""
+    #: Set when the agent could not run at all (sign-in, usage limit). Such a
+    #: shift is never judged; see src/agent_health.py.
+    environment_problem: str | None = None
 
     @property
     def ran_cleanly(self) -> bool:
@@ -122,13 +127,17 @@ def build_shift_prompt(
 
 
 def write_agent_settings(config: ProjectConfig, state_dir: Path) -> Path:
-    """Write the Claude Code settings that install the integrity guard.
+    """Write the Claude Code settings every agent of this repo runs under.
+
+    The permission lists decide what runs without a prompt (src/agent_permissions.py);
+    the hook installs the integrity guard.
 
     The hook runs as a module of this package, so it needs `backporcher` to be
     importable — which it is, because the orchestrator launching the agent was
     itself started from the installed package.
     """
     settings = {
+        "permissions": agent_permissions(config),
         "hooks": {
             "PreToolUse": [
                 {
@@ -141,7 +150,7 @@ def write_agent_settings(config: ProjectConfig, state_dir: Path) -> Path:
                     ],
                 }
             ]
-        }
+        },
     }
     path = state_dir / "agent-settings.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -246,4 +255,5 @@ def run_shift(
         duration_seconds=duration,
         blocked_reason=_extract_blocked_reason(output),
         output_tail=output[-2000:],
+        environment_problem=environment_failure(exit_code, output),
     )
