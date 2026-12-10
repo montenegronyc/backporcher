@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from .agent_health import environment_failure
+from .agent_health import environment_failure, is_rate_limited
 from .agent_permissions import agent_permissions
 from .constants import clean_agent_env
 from .feature_model import Feature
@@ -55,6 +55,8 @@ class ShiftResult:
     #: Set when the agent could not run at all (sign-in, usage limit). Such a
     #: shift is never judged; see src/agent_health.py.
     environment_problem: str | None = None
+    #: The environment problem is a usage or rate limit, which passes by itself.
+    rate_limited: bool = False
 
     @property
     def ran_cleanly(self) -> bool:
@@ -255,5 +257,7 @@ def run_shift(
         duration_seconds=duration,
         blocked_reason=_extract_blocked_reason(output),
         output_tail=output[-2000:],
-        environment_problem=environment_failure(exit_code, output),
+        environment_problem=environment_failure(exit_code, output)
+        or ("The account hit a rate or usage limit." if is_rate_limited(exit_code, output) else None),
+        rate_limited=is_rate_limited(exit_code, output),
     )

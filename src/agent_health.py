@@ -29,6 +29,20 @@ ENVIRONMENT_FAILURES: tuple[tuple[str, str], ...] = (
     ("credit balance is too low", "The account is out of credit."),
 )
 
+#: Output fragments that mean the account is *temporarily* out of capacity: a
+#: usage window, a rate limit, an overloaded API. Unlike a sign-in failure this
+#: passes by itself, so a parallel run backs off instead of stopping.
+#:
+#: Not observed from a real limit yet. These are the CLI's and the API's
+#: documented wording ("usage limit reached", `rate_limit_error`,
+#: `overloaded_error`); when a real limit is hit, record its exact text here.
+RATE_LIMIT_FRAGMENTS: tuple[str, ...] = (
+    "usage limit reached",
+    "rate limit",
+    "rate_limit_error",
+    "overloaded_error",
+)
+
 #: How to fix a sign-in for an unattended run. `setup-token` issues a
 #: long-lived token, which is what a run that outlives a login session needs.
 SIGN_IN_ADVICE = "Run `claude auth login` (or `claude setup-token` for unattended runs), then start the run again."
@@ -48,6 +62,14 @@ PROBE_TIMEOUT_SECONDS = 120
 
 class AgentEnvironmentError(Exception):
     """The agent could not run. Stop the run; do not judge the shift."""
+
+
+def is_rate_limited(exit_code: int, output: str) -> bool:
+    """True when the agent stopped because the account is temporarily out of capacity."""
+    if exit_code == 0:
+        return False
+    lowered = output.lower()
+    return any(fragment in lowered for fragment in RATE_LIMIT_FRAGMENTS)
 
 
 def environment_failure(exit_code: int, output: str) -> str | None:

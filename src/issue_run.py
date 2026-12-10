@@ -14,6 +14,8 @@ import dataclasses
 import json
 import logging
 import os
+import threading
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -24,6 +26,7 @@ from .feature_model import DEFAULT_DIFFICULTY, DIFFICULTY_TIERS, Feature
 from .gate import REASON_OUTPUT_CHARS, run_gate
 from .integrity import check_integrity
 from .issue_github import Issue, open_pr, push_branch
+from .issue_limits import Unlimited
 from .issue_prompt import build_issue_prompt
 from .issue_worktree import IssueWorktree, branch_name
 from .project_config import MODEL_TIERS, ProjectConfig
@@ -33,6 +36,10 @@ log = logging.getLogger("backporcher.issues")
 
 #: Under the repo's (gitignored) run state.
 ISSUES_STATE_DIRNAME = "issues"
+#: Rate limits in a row on one issue before the run stops. With the back-off
+#: doubling to 15 minutes, this is roughly an hour and a half of waiting: past
+#: that the limit is not a burst, and a human should look.
+MAX_RATE_LIMIT_RETRIES = 8
 #: Worktrees live BESIDE the repo, not inside it: a test runner started in the
 #: main checkout (pytest ignores .gitignore) would otherwise collect every
 #: issue's copy of the tests too.
@@ -74,8 +81,12 @@ def model_for_attempt(config: ProjectConfig, attempt: int) -> str:
     return MODEL_TIERS[min(start + attempt - 1, ceil)]
 
 
-def find_rejection(config: ProjectConfig, worktree: IssueWorktree, since: str) -> str:
-    """Why this attempt's work cannot stand, or "" if it can."""
+def find_rejection(config: ProjectConfig, worktree: IssueWorktree, since: str, gate_slot=nullcontext) -> str:
+    """Why this attempt's work cannot stand, or "" if it can.
+
+    *gate_slot* is entered around the gate run alone, so parallel issues
+    share the machine's build capacity (src/issue_limits.py).
+    """
     if worktree.commits_since(since) == 0:
         return "No commits: the attempt finished without committing anything."
     if not worktree.is_clean():
@@ -83,7 +94,8 @@ def find_rejection(config: ProjectConfig, worktree: IssueWorktree, since: str) -
     report = check_integrity(worktree.path, since, config)
     if not report.ok:
         return f"Integrity check failed:\n{report}"
-    failure = run_gate(config, worktree.path)
+    with gate_slot():
+        failure = run_gate(config, worktree.path)
     if failure is not None:
         return f"Gate [{failure.stage}] failed: {failure.command}\n{failure.output[-REASON_OUTPUT_CHARS:]}"
     return ""
@@ -123,7 +135,12 @@ other.
 
 
 class IssueRunner:
-    """Works one issue at a time in its own worktree."""
+    """Takes issues to PRs, each in its own worktree. Safe to call from many threads.
+
+    *agents* and *gates* are the run's shared limits (src/issue_limits.py); the
+    defaults impose none, for one issue at a time. *on_stage* hears every
+    stage change, for the status board.
+    """
 
     def __init__(
         self,
@@ -132,12 +149,25 @@ class IssueRunner:
         build_command=None,
         shift_timeout: int = DEFAULT_SHIFT_TIMEOUT_SECONDS,
         emit=None,
+        agents=None,
+        gates=None,
+        on_stage=None,
+        stop: threading.Event | None = None,
     ):
         self.config = config
         self.build_command = build_command
         self.shift_timeout = shift_timeout
         self.emit = emit or (lambda message: log.info(message))
         self.state_dir = config.features_path.parent / "state"
+        self.agents = agents or Unlimited()
+        self.gates = gates or Unlimited()
+        self.on_stage = on_stage or (lambda number, stage: None)
+        #: Set when the whole run must stop (sign-in lost, base branch red).
+        #: Checked once a slot is granted, so queued issues never start.
+        self.stop = stop or threading.Event()
+        # fetch, worktree add/remove and push -u all write the shared repo's
+        # config and refs; git refuses two of those at once ("could not lock").
+        self._repo_lock = threading.Lock()
 
     def _worktree_config(self, worktree: IssueWorktree) -> ProjectConfig:
         return dataclasses.replace(self.config, root=worktree.path)
@@ -160,22 +190,36 @@ class IssueRunner:
             self._record(result)
             return result
 
+        self.on_stage(issue.number, "waiting")
+        with self.agents.slot():
+            if self.stop.is_set():
+                result = IssueResult(issue.number, Outcome.SKIPPED, reason="not started: the run was stopped")
+                self.on_stage(issue.number, result.outcome.value)
+                return result
+            return self._run_in_slot(issue)
+
+    def _run_in_slot(self, issue: Issue) -> IssueResult:
         branch = branch_name(self.config.issues.branch_prefix, issue.number, issue.title)
         path = worktrees_root(self.config.root) / f"issue-{issue.number}"
-        worktree = IssueWorktree.create(self.config.root, path, branch, self.config.issues.base_branch)
+        with self._repo_lock:
+            worktree = IssueWorktree.create(self.config.root, path, branch, self.config.issues.base_branch)
         self.emit(f"#{issue.number}: worktree on {branch} from {worktree.base_sha[:12]}")
         result = IssueResult(issue.number, Outcome.GAVE_UP, branch=branch)
         try:
             self._work(issue, worktree, result)
         finally:
             self._record(result)
+            self.on_stage(issue.number, result.outcome.value)
             if result.outcome is Outcome.PR_OPENED:
-                worktree.remove()
+                with self._repo_lock:
+                    worktree.remove()
         return result
 
     def _work(self, issue: Issue, worktree: IssueWorktree, result: IssueResult) -> None:
         config = self._worktree_config(worktree)
-        base_failure = run_gate(config, worktree.path)
+        self.on_stage(issue.number, "checking base")
+        with self.gates.slot():
+            base_failure = run_gate(config, worktree.path)
         if base_failure is not None:
             result.outcome = Outcome.BASE_RED
             result.reason = f"{self.config.issues.base_branch} fails [{base_failure.stage}] {base_failure.command}"
@@ -187,10 +231,14 @@ class IssueRunner:
 
         previous_failure = ""
         feature = Feature(id=f"ISSUE-{issue.number}", title=issue.title, behavior=issue.body or issue.title)
-        for attempt in range(1, self.config.issues.attempts + 1):
+        attempt = 0
+        rate_limits_in_a_row = 0
+        while attempt < self.config.issues.attempts:
+            attempt += 1
             model = model_for_attempt(self.config, attempt)
             result.attempts, result.models = attempt, [*result.models, model]
             self.emit(f"#{issue.number}: attempt {attempt}/{self.config.issues.attempts} on {model}")
+            self.on_stage(issue.number, f"coding ({model}, {attempt}/{self.config.issues.attempts})")
             start = worktree.head()
             shift = run_shift(
                 feature,
@@ -203,17 +251,29 @@ class IssueRunner:
                 log_path=self.state_dir / "logs" / f"issue-{issue.number}-{attempt}.log",
             )
             if shift.environment_problem:
+                # Not the agent's work: undo it and give the attempt back.
                 worktree.roll_back_to(start)
                 result.attempts -= 1
                 result.models.pop()
+                attempt -= 1
+                if shift.rate_limited and rate_limits_in_a_row < MAX_RATE_LIMIT_RETRIES:
+                    rate_limits_in_a_row += 1
+                    pause = self.agents.rate_limited()
+                    self.emit(f"#{issue.number}: rate-limited; retrying after {pause:.0f}s")
+                    self.on_stage(issue.number, "rate-limited")
+                    self.agents.wait_for_capacity()
+                    continue
                 result.reason = shift.environment_problem
                 raise AgentEnvironmentError(shift.environment_problem)
+            rate_limits_in_a_row = 0
+            self.agents.shift_succeeded()
             if shift.self_reported_blocked:
                 worktree.roll_back_to(start)
                 result.outcome, result.reason = Outcome.BLOCKED, shift.blocked_reason
                 return
 
-            rejection = find_rejection(config, worktree, start)
+            self.on_stage(issue.number, "gate")
+            rejection = find_rejection(config, worktree, start, gate_slot=self.gates.slot)
             if not rejection:
                 self._publish(issue, worktree, result)
                 return
@@ -225,7 +285,9 @@ class IssueRunner:
         result.reason = previous_failure.splitlines()[0] if previous_failure else "no attempts were made"
 
     def _publish(self, issue: Issue, worktree: IssueWorktree, result: IssueResult) -> None:
-        push_branch(worktree.path, worktree.branch, self.config.issues.branch_prefix)
+        self.on_stage(issue.number, "opening PR")
+        with self._repo_lock:
+            push_branch(worktree.path, worktree.branch, self.config.issues.branch_prefix)
         body_file = self.state_dir / ISSUES_STATE_DIRNAME / f"{issue.number}-pr-body.md"
         body_file.write_text(pr_body(issue, worktree, self.config, result))
         result.pr_url = open_pr(

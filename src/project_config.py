@@ -58,6 +58,13 @@ DEFAULT_ISSUE_ATTEMPTS = 5
 #: push any branch that does not.
 DEFAULT_ISSUE_BRANCH_PREFIX = "backporcher/issue-"
 DEFAULT_ISSUE_BASE_BRANCH = "main"
+#: "auto" adapts to the account's rate limits (src/issue_limits.py); a number fixes it.
+DEFAULT_ISSUE_MAX_AGENTS = "auto"
+#: 0 means half the CPU cores.
+DEFAULT_ISSUE_MAX_GATES = 0
+#: Every issue has a worktree, each with its own build output. Below this much
+#: free disk the run refuses to start.
+DEFAULT_ISSUE_MIN_FREE_GB = 20
 
 #: Paths an agent may not touch in any repo. The repo's own `protected` list is
 #: added to these, never substituted for them: an agent that can edit the gate
@@ -180,6 +187,11 @@ class IssuesConfig:
     attempts: int = DEFAULT_ISSUE_ATTEMPTS
     branch_prefix: str = DEFAULT_ISSUE_BRANCH_PREFIX
     base_branch: str = DEFAULT_ISSUE_BASE_BRANCH
+    #: None = "auto".
+    max_agents: int | None = None
+    #: 0 = half the CPU cores.
+    max_gates: int = DEFAULT_ISSUE_MAX_GATES
+    min_free_gb: int = DEFAULT_ISSUE_MIN_FREE_GB
 
 
 @dataclass(frozen=True)
@@ -232,6 +244,22 @@ def _tier(table: dict, key: str, section: str, default: str) -> str:
     if raw not in MODEL_TIERS:
         raise ProjectConfigError(f"[{section}].{key} must be one of {', '.join(MODEL_TIERS)} (got {raw!r})")
     return raw
+
+
+def _auto_or_positive(table: dict, key: str, section: str, default: str) -> int | None:
+    value = table.get(key, default)
+    if value == "auto":
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ProjectConfigError(f'[{section}].{key} must be "auto" or a positive integer (got {value!r})')
+    return value
+
+
+def _non_negative_int(table: dict, key: str, section: str, default: int) -> int:
+    value = table.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ProjectConfigError(f"[{section}].{key} must be a non-negative integer (got {value!r})")
+    return value
 
 
 def _non_empty(table: dict, key: str, section: str, default: str) -> str:
@@ -315,6 +343,9 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
         attempts=_positive_int(issues_table, "attempts", "issues", DEFAULT_ISSUE_ATTEMPTS),
         branch_prefix=_non_empty(issues_table, "branch_prefix", "issues", DEFAULT_ISSUE_BRANCH_PREFIX),
         base_branch=_non_empty(issues_table, "base_branch", "issues", DEFAULT_ISSUE_BASE_BRANCH),
+        max_agents=_auto_or_positive(issues_table, "max_agents", "issues", DEFAULT_ISSUE_MAX_AGENTS),
+        max_gates=_non_negative_int(issues_table, "max_gates", "issues", DEFAULT_ISSUE_MAX_GATES),
+        min_free_gb=_non_negative_int(issues_table, "min_free_gb", "issues", DEFAULT_ISSUE_MIN_FREE_GB),
     )
     if issues.branch_prefix in {issues.base_branch, f"{issues.base_branch}/"}:
         raise ProjectConfigError("[issues].branch_prefix must not name the base branch")

@@ -339,10 +339,12 @@ def test_the_issues_command_runs_end_to_end_from_the_cli(world, monkeypatch, cap
         json.dumps({"number": 7, "title": "Make shout() shout", "body": "please", "url": "u", "state": "OPEN"})
     )
     monkeypatch.setattr(cli_issues, "check_claude_ready", lambda env: None)
+    monkeypatch.setattr(cli_issues, "free_disk_problem", lambda config: None)
     original_init = IssueRunner.__init__
 
     def scripted_init(self, config, **kwargs):
-        original_init(self, config, build_command=lambda p, m, s: [sys.executable, str(world["agent"]), "implement"])
+        kwargs["build_command"] = lambda p, m, s: [sys.executable, str(world["agent"]), "implement"]
+        original_init(self, config, **kwargs)
 
     monkeypatch.setattr(IssueRunner, "__init__", scripted_init)
     monkeypatch.setattr(sys, "argv", ["backporcher", "issues", "7", "--repo", str(world["clone"])])
