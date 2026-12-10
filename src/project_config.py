@@ -51,6 +51,14 @@ DEFAULT_STALL_MAX = 4
 #: Serial by default. Parallelism is opt-in per repo (`--parallel` overrides).
 DEFAULT_MAX_PARALLEL = 1
 
+#: `backporcher issues`: one budget per issue, spent on whatever fails. See
+#: docs/issue-to-pr-design.md, "Decisions".
+DEFAULT_ISSUE_ATTEMPTS = 5
+#: Every branch the issue runner creates starts with this, and it refuses to
+#: push any branch that does not.
+DEFAULT_ISSUE_BRANCH_PREFIX = "backporcher/issue-"
+DEFAULT_ISSUE_BASE_BRANCH = "main"
+
 #: Paths an agent may not touch in any repo. The repo's own `protected` list is
 #: added to these, never substituted for them: an agent that can edit the gate
 #: commands, its own feature list or the guard's allowlist can pass every check
@@ -166,6 +174,15 @@ class FeaturesConfig:
 
 
 @dataclass(frozen=True)
+class IssuesConfig:
+    """`backporcher issues`: how each issue becomes a branch and a PR."""
+
+    attempts: int = DEFAULT_ISSUE_ATTEMPTS
+    branch_prefix: str = DEFAULT_ISSUE_BRANCH_PREFIX
+    base_branch: str = DEFAULT_ISSUE_BASE_BRANCH
+
+
+@dataclass(frozen=True)
 class ProjectConfig:
     """A repo's `backporcher.toml`, parsed and validated."""
 
@@ -175,6 +192,7 @@ class ProjectConfig:
     guard: GuardConfig = field(default_factory=GuardConfig)
     agents: AgentsConfig = field(default_factory=AgentsConfig)
     features: FeaturesConfig = field(default_factory=FeaturesConfig)
+    issues: IssuesConfig = field(default_factory=IssuesConfig)
 
     @property
     def features_path(self) -> Path:
@@ -214,6 +232,13 @@ def _tier(table: dict, key: str, section: str, default: str) -> str:
     if raw not in MODEL_TIERS:
         raise ProjectConfigError(f"[{section}].{key} must be one of {', '.join(MODEL_TIERS)} (got {raw!r})")
     return raw
+
+
+def _non_empty(table: dict, key: str, section: str, default: str) -> str:
+    value = table.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise ProjectConfigError(f"[{section}].{key} must be a non-empty string")
+    return value
 
 
 def _table(data: dict, key: str) -> dict:
@@ -285,6 +310,15 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
         stall_max=_positive_int(features_table, "stall_max", "features", DEFAULT_STALL_MAX),
     )
 
+    issues_table = _table(data, "issues")
+    issues = IssuesConfig(
+        attempts=_positive_int(issues_table, "attempts", "issues", DEFAULT_ISSUE_ATTEMPTS),
+        branch_prefix=_non_empty(issues_table, "branch_prefix", "issues", DEFAULT_ISSUE_BRANCH_PREFIX),
+        base_branch=_non_empty(issues_table, "base_branch", "issues", DEFAULT_ISSUE_BASE_BRANCH),
+    )
+    if issues.branch_prefix in {issues.base_branch, f"{issues.base_branch}/"}:
+        raise ProjectConfigError("[issues].branch_prefix must not name the base branch")
+
     return ProjectConfig(
         name=name,
         root=root,
@@ -292,6 +326,7 @@ def parse_project_config(data: dict, root: Path) -> ProjectConfig:
         guard=guard,
         agents=agents,
         features=features,
+        issues=issues,
     )
 
 

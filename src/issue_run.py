@@ -1,0 +1,239 @@
+"""One issue, start to pull request: worktree → coding shifts → gate → PR.
+
+Build step 1 of docs/issue-to-pr-design.md. Sequential, no review, no CI
+watching yet; those are later steps and plug in between "gate green" and
+"PR open". What exists already is the part every later step runs many copies
+of, so it is kept small and judged the same way the feature loop is: the
+shift's commits survive only if the tree is clean, the integrity check
+passes and the repo's own gate is green.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from pathlib import Path
+
+from .agent_health import AgentEnvironmentError
+from .feature_model import DEFAULT_DIFFICULTY, DIFFICULTY_TIERS, Feature
+from .gate import REASON_OUTPUT_CHARS, run_gate
+from .integrity import check_integrity
+from .issue_github import Issue, open_pr, push_branch
+from .issue_prompt import build_issue_prompt
+from .issue_worktree import IssueWorktree, branch_name
+from .project_config import MODEL_TIERS, ProjectConfig
+from .shift import DEFAULT_SHIFT_TIMEOUT_SECONDS, run_shift
+
+log = logging.getLogger("backporcher.issues")
+
+#: Under the repo's (gitignored) run state.
+ISSUES_STATE_DIRNAME = "issues"
+#: Worktrees live BESIDE the repo, not inside it: a test runner started in the
+#: main checkout (pytest ignores .gitignore) would otherwise collect every
+#: issue's copy of the tests too.
+WORKTREES_SUFFIX = "-backporcher-worktrees"
+
+
+def worktrees_root(repo_root: Path) -> Path:
+    return repo_root.parent / f".{repo_root.name}{WORKTREES_SUFFIX}"
+
+
+class Outcome(str, Enum):
+    PR_OPENED = "pr-opened"
+    #: The agent said the issue needs a human decision.
+    BLOCKED = "blocked"
+    #: Every attempt was rejected.
+    GAVE_UP = "gave-up"
+    #: Closed already, or otherwise not ours to work on.
+    SKIPPED = "skipped"
+    #: The base branch fails its own gate, so nothing on it can be judged.
+    BASE_RED = "base-red"
+
+
+@dataclass
+class IssueResult:
+    number: int
+    outcome: Outcome
+    reason: str = ""
+    pr_url: str = ""
+    branch: str = ""
+    attempts: int = 0
+    models: list[str] = field(default_factory=list)
+
+
+def model_for_attempt(config: ProjectConfig, attempt: int) -> str:
+    """Start at the default difficulty's tier and climb one per rejection."""
+    floor = MODEL_TIERS.index(config.agents.model_floor)
+    ceil = MODEL_TIERS.index(config.agents.model_ceil)
+    start = min(max(DIFFICULTY_TIERS[DEFAULT_DIFFICULTY], floor), ceil)
+    return MODEL_TIERS[min(start + attempt - 1, ceil)]
+
+
+def find_rejection(config: ProjectConfig, worktree: IssueWorktree, since: str) -> str:
+    """Why this attempt's work cannot stand, or "" if it can."""
+    if worktree.commits_since(since) == 0:
+        return "No commits: the attempt finished without committing anything."
+    if not worktree.is_clean():
+        return f"Left uncommitted changes (did not finish or commit):\n{worktree.leftovers()}"
+    report = check_integrity(worktree.path, since, config)
+    if not report.ok:
+        return f"Integrity check failed:\n{report}"
+    failure = run_gate(config, worktree.path)
+    if failure is not None:
+        return f"Gate [{failure.stage}] failed: {failure.command}\n{failure.output[-REASON_OUTPUT_CHARS:]}"
+    return ""
+
+
+def pr_body(issue: Issue, worktree: IssueWorktree, config: ProjectConfig, result: IssueResult) -> str:
+    gate = "\n".join(f"- `{command}`" for _, command in config.gate.all_commands()) or "- (no gate configured)"
+    return f"""Closes #{issue.number}
+
+## What changed
+
+```
+{worktree.log_since(worktree.base_sha)}
+```
+
+```
+{worktree.diffstat_since(worktree.base_sha)}
+```
+
+## Checked before opening
+
+The repo's gate ran green in a clean worktree off `{config.issues.base_branch}`:
+
+{gate}
+
+Integrity check passed (no deleted or weakened tests, no lint suppressions, no
+protected files touched).
+
+Attempts: {result.attempts} of {config.issues.attempts} (models: {", ".join(result.models)}).
+
+**Not yet reviewed by a second agent, and CI was not watched:** those steps of
+backporcher's issue runner are not built yet. Review this PR as you would any
+other.
+
+🤖 Opened by backporcher
+"""
+
+
+class IssueRunner:
+    """Works one issue at a time in its own worktree."""
+
+    def __init__(
+        self,
+        config: ProjectConfig,
+        *,
+        build_command=None,
+        shift_timeout: int = DEFAULT_SHIFT_TIMEOUT_SECONDS,
+        emit=None,
+    ):
+        self.config = config
+        self.build_command = build_command
+        self.shift_timeout = shift_timeout
+        self.emit = emit or (lambda message: log.info(message))
+        self.state_dir = config.features_path.parent / "state"
+
+    def _worktree_config(self, worktree: IssueWorktree) -> ProjectConfig:
+        return dataclasses.replace(self.config, root=worktree.path)
+
+    def _record(self, result: IssueResult) -> None:
+        path = self.state_dir / ISSUES_STATE_DIRNAME / f"{result.number}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = dataclasses.asdict(result) | {
+            "outcome": result.outcome.value,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record, indent=2) + "\n")
+        os.replace(tmp, path)
+
+    def run(self, issue: Issue) -> IssueResult:
+        """Take one issue as far as it will go. Raises AgentEnvironmentError to stop the run."""
+        if not issue.is_open:
+            result = IssueResult(issue.number, Outcome.SKIPPED, reason=f"issue is {issue.state.lower()}")
+            self._record(result)
+            return result
+
+        branch = branch_name(self.config.issues.branch_prefix, issue.number, issue.title)
+        path = worktrees_root(self.config.root) / f"issue-{issue.number}"
+        worktree = IssueWorktree.create(self.config.root, path, branch, self.config.issues.base_branch)
+        self.emit(f"#{issue.number}: worktree on {branch} from {worktree.base_sha[:12]}")
+        result = IssueResult(issue.number, Outcome.GAVE_UP, branch=branch)
+        try:
+            self._work(issue, worktree, result)
+        finally:
+            self._record(result)
+            if result.outcome is Outcome.PR_OPENED:
+                worktree.remove()
+        return result
+
+    def _work(self, issue: Issue, worktree: IssueWorktree, result: IssueResult) -> None:
+        config = self._worktree_config(worktree)
+        base_failure = run_gate(config, worktree.path)
+        if base_failure is not None:
+            result.outcome = Outcome.BASE_RED
+            result.reason = f"{self.config.issues.base_branch} fails [{base_failure.stage}] {base_failure.command}"
+            return
+        if not worktree.is_clean():
+            result.outcome = Outcome.BASE_RED
+            result.reason = f"the gate leaves files git does not ignore:\n{worktree.leftovers()}"
+            return
+
+        previous_failure = ""
+        feature = Feature(id=f"ISSUE-{issue.number}", title=issue.title, behavior=issue.body or issue.title)
+        for attempt in range(1, self.config.issues.attempts + 1):
+            model = model_for_attempt(self.config, attempt)
+            result.attempts, result.models = attempt, [*result.models, model]
+            self.emit(f"#{issue.number}: attempt {attempt}/{self.config.issues.attempts} on {model}")
+            start = worktree.head()
+            shift = run_shift(
+                feature,
+                config,
+                prompt=build_issue_prompt(issue, config, attempt=attempt, previous_failure=previous_failure),
+                model=model,
+                state_dir=self.state_dir / ISSUES_STATE_DIRNAME / str(issue.number),
+                build_command=self.build_command,
+                timeout=self.shift_timeout,
+                log_path=self.state_dir / "logs" / f"issue-{issue.number}-{attempt}.log",
+            )
+            if shift.environment_problem:
+                worktree.roll_back_to(start)
+                result.attempts -= 1
+                result.models.pop()
+                result.reason = shift.environment_problem
+                raise AgentEnvironmentError(shift.environment_problem)
+            if shift.self_reported_blocked:
+                worktree.roll_back_to(start)
+                result.outcome, result.reason = Outcome.BLOCKED, shift.blocked_reason
+                return
+
+            rejection = find_rejection(config, worktree, start)
+            if not rejection:
+                self._publish(issue, worktree, result)
+                return
+            self.emit(f"#{issue.number}: attempt {attempt} rejected: {rejection.splitlines()[0]}")
+            worktree.roll_back_to(start)
+            previous_failure = rejection
+
+        result.outcome = Outcome.GAVE_UP
+        result.reason = previous_failure.splitlines()[0] if previous_failure else "no attempts were made"
+
+    def _publish(self, issue: Issue, worktree: IssueWorktree, result: IssueResult) -> None:
+        push_branch(worktree.path, worktree.branch, self.config.issues.branch_prefix)
+        body_file = self.state_dir / ISSUES_STATE_DIRNAME / f"{issue.number}-pr-body.md"
+        body_file.write_text(pr_body(issue, worktree, self.config, result))
+        result.pr_url = open_pr(
+            self.config.root,
+            base=self.config.issues.base_branch,
+            branch=worktree.branch,
+            title=issue.title,
+            body_file=body_file,
+        )
+        result.outcome = Outcome.PR_OPENED
+        self.emit(f"#{issue.number}: PR opened {result.pr_url}")

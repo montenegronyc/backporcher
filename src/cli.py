@@ -14,6 +14,7 @@ from .cli_control import (
     cmd_resume,
 )
 from .cli_init import cmd_init
+from .cli_issues import cmd_issues
 from .cli_plan import cmd_plan
 from .cli_repo import cmd_repo_add, cmd_repo_learnings, cmd_repo_list, cmd_repo_verify
 from .cli_run import cmd_block, cmd_reopen, cmd_run, cmd_unblock
@@ -56,6 +57,11 @@ def main():
     plan_parser.add_argument("--show", action="store_true", help="Show the current list instead of writing one")
     plan_parser.add_argument("--from-issues", metavar="OWNER/REPO", help="Populate from labelled GitHub issues")
     plan_parser.add_argument("--force", action="store_true", help="Overwrite an existing feature list")
+
+    # issues
+    issues_parser = sub.add_parser("issues", help="Turn each named GitHub issue into its own pull request")
+    issues_parser.add_argument("numbers", type=int, nargs="+", help="Issue numbers, worked in this order")
+    issues_parser.add_argument("--repo", help="Repo root (default: search upward for backporcher.toml)")
 
     # run
     run_parser = sub.add_parser("run", help="Run the orchestrator loop over the feature list")
@@ -152,6 +158,8 @@ def main():
             repo_parser.print_help()
     elif args.command == "init":
         cmd_init(args)
+    elif args.command == "issues":
+        cmd_issues(args)
     elif args.command == "plan":
         cmd_plan(args)
     elif args.command == "run":
