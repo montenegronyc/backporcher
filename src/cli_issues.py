@@ -28,7 +28,7 @@ OUTCOME_STYLE = {
 
 def _preflight(config) -> list[str]:
     problems = []
-    if config.gate.is_empty():
+    if config.gate.is_empty:
         problems.append("[gate] in backporcher.toml is empty, so nothing would check the work.")
     gh_problem = check_gh_signed_in(config.root)
     if gh_problem:

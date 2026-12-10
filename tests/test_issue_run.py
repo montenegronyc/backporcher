@@ -325,3 +325,30 @@ def test_the_issues_section_has_defaults_and_refuses_pushing_to_the_base(tmp_pat
     assert config.issues.branch_prefix == "backporcher/issue-"
     with pytest.raises(ProjectConfigError, match="branch_prefix"):
         parse_project_config({"issues": {"branch_prefix": "main/"}}, tmp_path)
+
+
+# MARK: - The command itself
+
+
+def test_the_issues_command_runs_end_to_end_from_the_cli(world, monkeypatch, capsys):
+    """Through `backporcher issues`, so the command's own wiring is exercised."""
+    import src.cli_issues as cli_issues  # noqa: PLC0415
+    from src.cli import main  # noqa: PLC0415
+
+    (world["gh"] / "issue-7.json").write_text(
+        json.dumps({"number": 7, "title": "Make shout() shout", "body": "please", "url": "u", "state": "OPEN"})
+    )
+    monkeypatch.setattr(cli_issues, "check_claude_ready", lambda env: None)
+    original_init = IssueRunner.__init__
+
+    def scripted_init(self, config, **kwargs):
+        original_init(self, config, build_command=lambda p, m, s: [sys.executable, str(world["agent"]), "implement"])
+
+    monkeypatch.setattr(IssueRunner, "__init__", scripted_init)
+    monkeypatch.setattr(sys, "argv", ["backporcher", "issues", "7", "--repo", str(world["clone"])])
+
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+
+    assert exit_info.value.code == 0
+    assert "pull/101" in capsys.readouterr().out

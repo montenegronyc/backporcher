@@ -1,6 +1,10 @@
 # Issue to PR: design
 
-Status: **designed, decisions settled, not built** (2026-12-10). Nothing below exists yet unless it
+Status: **step 1 built** (2026-12-10): `backporcher issues N…` takes each issue
+to a gate-checked PR, one at a time (`src/issue_run.py`). First real run, on
+the private `backporcher-sandbox` repo: issue 1 became PR 3 (green on its CI),
+and the deliberately vague issue 2 came back BLOCKED with a precise question.
+Steps 2 onwards are not built. Nothing below exists yet unless it
 says "reused".
 
 ## What it is for
@@ -13,7 +17,7 @@ own pull request with green CI and a review, ready for a human to merge. Nothing
 merges itself.
 
 ```bash
-backporcher issues owner/repo 12 15 18          # these issues, in this order
+backporcher issues 12 15 18                      # these issues, in this order (repo from the git remote)
 backporcher issues owner/repo --label ready      # or every open issue with a label
 backporcher issues owner/repo --resume           # pick up where an interrupted run stopped
 ```
@@ -212,7 +216,7 @@ CLI.
 Each step ends with a real run, not only tests. The real runs need a throwaway
 GitHub repo with CI (see the open questions).
 
-1. **Branch and PR.** Worktree, code, gate, push, open PR, for one issue at a
+1. **Branch and PR.** *(Done 2026-12-10.)* Worktree, code, gate, push, open PR, for one issue at a
    time. No review, no CI. Done when a real issue on the throwaway repo becomes
    a PR. This is the unit everything else runs many copies of.
 2. **Parallel.** The scheduler with its four limits, rate-limit back-off and the
