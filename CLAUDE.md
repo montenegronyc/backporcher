@@ -479,6 +479,7 @@ if this table drifts.
 
 | Document | Open it when |
 |---|---|
+| `docs/issue-to-pr-design.md` | Building the `issues` command: issues → parallel agents → reviewed, CI-green PRs; or anything about parallelism, the scheduler or the reviewer. |
 | `docs/harness-merge-plan.md` | Working on the gate, features.json, the orchestrator loop, or anything the harness merge touched. |
 | `docs/docker-install-notes.md` | Setting up or debugging the multi-agent backends. |
 | `docs/ui-design-principles.md` | Designing any Backporcher interface — the CLI tables, a future TUI. |
