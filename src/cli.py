@@ -13,6 +13,7 @@ from .cli_control import (
     cmd_requeue,
     cmd_resume,
 )
+from .cli_init import cmd_init
 from .cli_plan import cmd_plan
 from .cli_repo import cmd_repo_add, cmd_repo_learnings, cmd_repo_list, cmd_repo_verify
 from .cli_run import cmd_block, cmd_reopen, cmd_run, cmd_unblock
@@ -43,6 +44,11 @@ def main():
 
     repo_learnings = repo_sub.add_parser("learnings", help="Show recorded learnings for a repo")
     repo_learnings.add_argument("name", help="Repo name")
+
+    # init
+    init_parser = sub.add_parser("init", help="Write a backporcher.toml for this repo, detecting its gate")
+    init_parser.add_argument("--repo", help="Repo root (default: the current directory)")
+    init_parser.add_argument("--force", action="store_true", help="Overwrite an existing backporcher.toml")
 
     # plan
     plan_parser = sub.add_parser("plan", help="Create or inspect the repo's feature list")
@@ -144,6 +150,8 @@ def main():
             cmd_repo_learnings(args)
         else:
             repo_parser.print_help()
+    elif args.command == "init":
+        cmd_init(args)
     elif args.command == "plan":
         cmd_plan(args)
     elif args.command == "run":
