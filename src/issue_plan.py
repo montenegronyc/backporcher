@@ -13,17 +13,15 @@ to fix, never silently "corrected".
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .agent_health import AgentEnvironmentError, environment_failure
-from .constants import clean_agent_env
 from .feature_model import DEFAULT_DIFFICULTY, DIFFICULTY_TIERS
 from .issue_github import Issue
 from .project_config import ProjectConfig
+from .readonly_agent import AgentAnswerError, last_json_block, run_readonly_agent
 
 PLAN_FILENAME = "plan.json"
 #: Reading a codebase and a dozen issues: minutes, not an hour.
@@ -32,9 +30,6 @@ PLANNER_TIMEOUT_SECONDS = 1200
 MAX_LISTED_FILES = 400
 #: Longest issue body put in the planner's prompt.
 MAX_ISSUE_BODY_CHARS = 4000
-#: The planner may only look. No Bash: a "read-only" shell is a contradiction.
-PLANNER_ALLOW = ("Read", "Glob", "Grep")
-PLANNER_DENY = ("Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "WebFetch", "WebSearch", "Task", "Agent")
 
 
 class PlanError(Exception):
@@ -232,20 +227,10 @@ def build_planner_prompt(config: ProjectConfig, issues: list[Issue]) -> str:
 
 def extract_plan_json(output: str) -> dict:
     """The last fenced JSON block in the planner's reply."""
-    blocks = re.findall(r"```json\s*(\{.*?\})\s*```", output, flags=re.DOTALL)
-    if not blocks:
-        raise PlanError("The planner's reply had no ```json block.")
     try:
-        return json.loads(blocks[-1])
-    except json.JSONDecodeError as e:
-        raise PlanError(f"The planner's JSON did not parse: {e}") from None
-
-
-def _planner_settings(state_dir: Path) -> Path:
-    path = state_dir / "planner-settings.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"permissions": {"allow": list(PLANNER_ALLOW), "deny": list(PLANNER_DENY)}}, indent=2))
-    return path
+        return last_json_block(output)
+    except AgentAnswerError as e:
+        raise PlanError(f"The planner gave no usable plan: {e}") from None
 
 
 def run_planner(
@@ -257,25 +242,14 @@ def run_planner(
     timeout: int = PLANNER_TIMEOUT_SECONDS,
 ) -> Plan:
     """Ask the planning agent, validate its answer, and return the plan."""
-    state_dir = config.features_path.parent / "state"
-    settings = _planner_settings(state_dir)
+    log_path = config.features_path.parent / "state" / "logs" / "planner.log"
     prompt = build_planner_prompt(config, issues)
-    if build_command is None:
-        command = ["claude", "-p", "--model", model, "--settings", str(settings), prompt]
-    else:
-        command = build_command(prompt, model, settings)
     try:
-        result = subprocess.run(
-            command, cwd=str(config.root), capture_output=True, text=True, timeout=timeout, env=clean_agent_env()
+        output = run_readonly_agent(
+            prompt, model=model, cwd=config.root, log_path=log_path, timeout=timeout, build_command=build_command
         )
-    except subprocess.TimeoutExpired:
-        raise PlanError(f"The planner did not finish within {timeout}s.") from None
-    output = (result.stdout or "") + (result.stderr or "")
-    (state_dir / "logs").mkdir(parents=True, exist_ok=True)
-    (state_dir / "logs" / "planner.log").write_text(output)
-    problem = environment_failure(result.returncode, output)
-    if problem:
-        raise AgentEnvironmentError(problem)
+    except AgentAnswerError as e:
+        raise PlanError(f"The planner failed: {e}") from None
     plan = plan_from_dict(extract_plan_json(output), [issue.number for issue in issues])
     plan.created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     plan.model = model

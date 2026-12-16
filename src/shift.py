@@ -225,6 +225,8 @@ def run_shift(
         result = subprocess.run(
             command,
             cwd=str(config.root),
+            # Else the CLI waits 3s for piped input before every shift.
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,

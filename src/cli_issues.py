@@ -1,7 +1,7 @@
 """`backporcher issues 12 15 18`: each named issue becomes its own pull request.
 
-Steps 1-3 of docs/issue-to-pr-design.md: planned, gate-checked, many issues at
-once under adaptive limits. No review agent or CI watching yet.
+Steps 1-4 of docs/issue-to-pr-design.md: planned, gate-checked and reviewed by
+a second model, many issues at once under adaptive limits. No CI watching yet.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import sys
 
 from rich.markup import escape
 
-from .agent_health import AgentEnvironmentError, check_claude_ready
+from .agent_health import AgentEnvironmentError, check_claude_answers, check_claude_ready
 from .cli_render import console
 from .cli_run import LOG_DATE_FORMAT, LOG_FORMAT, _resolve_config
 from .constants import clean_agent_env
@@ -43,6 +43,11 @@ def _preflight(config) -> list[str]:
     agent_problem = check_claude_ready(clean_agent_env())
     if agent_problem:
         problems.append(agent_problem)
+    else:
+        # Not every account has every model: find out before any coding is paid for.
+        reviewer_problem = check_claude_answers(clean_agent_env(), config.agents.evaluator_model)
+        if reviewer_problem:
+            problems.append(f"{reviewer_problem} Set `evaluator_model` under [agents] to a model you have.")
     return problems
 
 

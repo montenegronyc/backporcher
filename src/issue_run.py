@@ -1,11 +1,10 @@
-"""One issue, start to pull request: worktree → coding shifts → gate → PR.
+"""One issue, start to pull request: worktree → coding shifts → gate → review → PR.
 
-Build step 1 of docs/issue-to-pr-design.md. Sequential, no review, no CI
-watching yet; those are later steps and plug in between "gate green" and
-"PR open". What exists already is the part every later step runs many copies
-of, so it is kept small and judged the same way the feature loop is: the
-shift's commits survive only if the tree is clean, the integrity check
-passes and the repo's own gate is green.
+Build steps 1 and 4 of docs/issue-to-pr-design.md; no CI watching yet. A
+shift's commits survive only if the tree is clean, the integrity check passes
+and the repo's own gate is green. Then a reviewer on another model judges the
+branch (src/issue_review.py): what it asks for goes back to the coder, on top
+of the work that already passed, out of the same budget of attempts.
 """
 
 from __future__ import annotations
@@ -21,15 +20,17 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
-from .agent_health import AgentEnvironmentError
+from .agent_health import AgentEnvironmentError, AgentRateLimited
 from .feature_model import DEFAULT_DIFFICULTY, DIFFICULTY_TIERS, Feature
 from .gate import REASON_OUTPUT_CHARS, run_gate
 from .integrity import check_integrity
 from .issue_github import Issue, open_pr, push_branch
 from .issue_limits import Unlimited
 from .issue_prompt import build_issue_prompt
+from .issue_review import Review, bullet_list, run_review
 from .issue_worktree import IssueWorktree, branch_name
 from .project_config import MODEL_TIERS, ProjectConfig
+from .readonly_agent import AgentAnswerError
 from .shift import DEFAULT_SHIFT_TIMEOUT_SECONDS, run_shift
 
 log = logging.getLogger("backporcher.issues")
@@ -75,6 +76,10 @@ class IssueResult:
     base: str = ""
     #: Files the PR changes, to catch overlaps the plan did not predict.
     files: list[str] = field(default_factory=list)
+    reviewer: str = ""
+    #: Times the reviewer sent the work back before approving it.
+    review_rounds: int = 0
+    review_notes: list[str] = field(default_factory=list)
 
 
 def model_for_attempt(config: ProjectConfig, attempt: int, difficulty: str = DEFAULT_DIFFICULTY) -> str:
@@ -108,6 +113,11 @@ def find_rejection(config: ProjectConfig, worktree: IssueWorktree, since: str, g
 def pr_body(issue: Issue, worktree: IssueWorktree, config: ProjectConfig, result: IssueResult, note: str = "") -> str:
     gate = "\n".join(f"- `{command}`" for _, command in config.gate.all_commands()) or "- (no gate configured)"
     note_section = f"\n> {note}\n" if note else ""
+    sent_back = f" after asking for changes {result.review_rounds} time(s)" if result.review_rounds else ""
+    # In a PR body "@name" notifies that user and "fixes #12" closes that issue
+    # on merge; a reviewer's note must do neither.
+    notes = bullet_list(result.review_notes).replace("@", "@\u200b").replace("#", "#\u200b")
+    review_notes = f"\nIts notes, none of them blocking:\n\n{notes}\n" if notes else ""
     return f"""Closes #{issue.number}
 {note_section}
 ## What changed
@@ -131,9 +141,11 @@ protected files touched).
 
 Attempts: {result.attempts} of {config.issues.attempts} (models: {", ".join(result.models)}).
 
-**Not yet reviewed by a second agent, and CI was not watched:** those steps of
-backporcher's issue runner are not built yet. Review this PR as you would any
-other.
+## Reviewed by a second agent
+
+`{result.reviewer}` approved this{sent_back}.
+{review_notes}
+**CI was not watched:** check it before you merge.
 
 🤖 Opened by backporcher
 """
@@ -152,6 +164,7 @@ class IssueRunner:
         config: ProjectConfig,
         *,
         build_command=None,
+        build_review_command=None,
         shift_timeout: int = DEFAULT_SHIFT_TIMEOUT_SECONDS,
         emit=None,
         agents=None,
@@ -161,6 +174,7 @@ class IssueRunner:
     ):
         self.config = config
         self.build_command = build_command
+        self.build_review_command = build_review_command
         self.shift_timeout = shift_timeout
         self.emit = emit or (lambda message: log.info(message))
         self.state_dir = config.features_path.parent / "state"
@@ -242,6 +256,7 @@ class IssueRunner:
             return
 
         previous_failure = ""
+        review_items: list[str] = []
         feature = Feature(id=f"ISSUE-{issue.number}", title=issue.title, behavior=issue.body or issue.title)
         attempt = 0
         rate_limits_in_a_row = 0
@@ -255,7 +270,9 @@ class IssueRunner:
             shift = run_shift(
                 feature,
                 config,
-                prompt=build_issue_prompt(issue, config, attempt=attempt, previous_failure=previous_failure),
+                prompt=build_issue_prompt(
+                    issue, config, attempt=attempt, previous_failure=previous_failure, review_items=review_items
+                ),
                 model=model,
                 state_dir=self.state_dir / ISSUES_STATE_DIRNAME / str(issue.number),
                 build_command=self.build_command,
@@ -270,10 +287,7 @@ class IssueRunner:
                 attempt -= 1
                 if shift.rate_limited and rate_limits_in_a_row < MAX_RATE_LIMIT_RETRIES:
                     rate_limits_in_a_row += 1
-                    pause = self.agents.rate_limited()
-                    self.emit(f"#{issue.number}: rate-limited; retrying after {pause:.0f}s")
-                    self.on_stage(issue.number, "rate-limited")
-                    self.agents.wait_for_capacity()
+                    self._wait_out_rate_limit(issue)
                     continue
                 result.reason = shift.environment_problem
                 raise AgentEnvironmentError(shift.environment_problem)
@@ -290,14 +304,62 @@ class IssueRunner:
             self.on_stage(issue.number, "gate")
             rejection = find_rejection(config, worktree, start, gate_slot=self.gates.slot)
             if not rejection:
-                self._publish(issue, worktree, result, note)
-                return
+                try:
+                    review = self._review(issue, worktree, config, result, review_items)
+                except AgentAnswerError as e:
+                    result.reason = f"not reviewed, so no PR: {e} The work is kept on {worktree.branch}."
+                    return
+                if review.approved:
+                    result.review_notes = review.notes
+                    self._publish(issue, worktree, result, note)
+                    return
+                # The commits stay: they passed the gate, and the next attempt
+                # builds on them. Only what the reviewer asked for is missing.
+                result.review_rounds += 1
+                review_items, previous_failure = review.blocking, ""
+                self.emit(f"#{issue.number}: {review.model} asked for {len(review.blocking)} change(s)")
+                continue
             self.emit(f"#{issue.number}: attempt {attempt} rejected: {rejection.splitlines()[0]}")
             worktree.roll_back_to(start)
             previous_failure = rejection
 
         result.outcome = Outcome.GAVE_UP
-        result.reason = previous_failure.splitlines()[0] if previous_failure else "no attempts were made"
+        if previous_failure:
+            result.reason = previous_failure.splitlines()[0]
+        elif review_items:
+            result.reason = f"the reviewer still wants changes: {review_items[0]}"
+        else:
+            result.reason = "no attempts were made"
+
+    def _wait_out_rate_limit(self, issue: Issue) -> None:
+        pause = self.agents.rate_limited()
+        self.emit(f"#{issue.number}: rate-limited; retrying after {pause:.0f}s")
+        self.on_stage(issue.number, "rate-limited")
+        self.agents.wait_for_capacity()
+
+    def _review(
+        self, issue: Issue, worktree: IssueWorktree, config: ProjectConfig, result: IssueResult, earlier: list[str]
+    ) -> Review:
+        """The reviewer's verdict, waiting out rate limits as a coding shift does."""
+        result.reviewer = config.agents.evaluator_model
+        log_path = self.state_dir / "logs" / f"issue-{issue.number}-{result.attempts}-review.log"
+        retries = 0
+        while True:
+            self.on_stage(issue.number, f"review ({result.reviewer})")
+            try:
+                return run_review(
+                    issue,
+                    worktree,
+                    config,
+                    earlier=earlier,
+                    log_path=log_path,
+                    build_command=self.build_review_command,
+                )
+            except AgentRateLimited:
+                if retries >= MAX_RATE_LIMIT_RETRIES:
+                    raise
+                retries += 1
+                self._wait_out_rate_limit(issue)
 
     def _publish(self, issue: Issue, worktree: IssueWorktree, result: IssueResult, note: str) -> None:
         self.on_stage(issue.number, "opening PR")

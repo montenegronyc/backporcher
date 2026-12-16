@@ -22,7 +22,18 @@ branch, #16 waited for #15 (same file), #17 waited for #14 (both add a line to
 `__init__.py`), and the vague #18 was held with the planner's question. Not
 built from that section: `split` (sub-tasks of one issue), and rebasing a PR
 onto another when an overlap was not predicted (it is reported instead).
-Steps 4 onwards are not built. Nothing below exists yet unless it
+Step 4 built 2026-12-15: a second model reviews every branch after the gate
+(`src/issue_review.py`). The model is `[agents] evaluator_model`, default
+`fable`, and preflight checks the account can use it. What it blocks on goes
+back to the coder **on top of** the work that passed the gate, from the same
+budget of attempts; its notes go in the PR. No usable verdict means no PR. The
+planner and reviewer share `src/readonly_agent.py`: Read, Glob and Grep only,
+no MCP servers. Real runs: sandbox issues 23 and 24 were approved first time
+(PRs 25, 26). Haiku avoided both seeded traps, so for issue 29 the first attempt
+was scripted to be flawed in ways the gate passes: Fable sent back all three
+flaws, the real coder fixed them, Fable approved (PR 30). Not built: the
+`[roles]` table and reviewers from other vendors ("Choosing models").
+Steps 5 onwards are not built. Nothing below exists yet unless it
 says "reused".
 
 ## What it is for
@@ -240,11 +251,11 @@ GitHub repo with CI (see the open questions).
 2. **Parallel.** *(Done 2026-12-10, one open performance question above.)* The scheduler with its four limits, rate-limit back-off and the
    live table. Done when five independent issues run at once and each ends in
    its own PR.
-3. **Planning.** The planning agent, `plan.json`, serialising overlapping issues
+3. **Planning.** *(Done 2026-12-10; `split` and auto-rebase deferred.)* The planning agent, `plan.json`, serialising overlapping issues
    and stacked PRs. Done when a seeded set (two issues sharing a file, one
    depending on another) is scheduled correctly and the PRs merge cleanly in
    order.
-4. **Review.** The reviewer and its loop back to the coder. Done when a review
+4. **Review.** *(Done 2026-12-15.)* The reviewer and its loop back to the coder. Done when a review
    is shown to send a real change back at least once (seed an issue whose
    obvious fix has a flaw).
 5. **CI.** The watch-and-fix loop. Done when a PR that is green locally but red

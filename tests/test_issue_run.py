@@ -21,6 +21,7 @@ from src.issue_github import GitHubError, Issue, push_branch
 from src.issue_run import IssueRunner, Outcome, model_for_attempt, worktrees_root
 from src.issue_worktree import branch_name
 from src.project_config import ProjectConfigError, load_project_config, parse_project_config
+from tests.fake_reviewer import always_approve
 
 TOML = """\
 [project]
@@ -168,7 +169,9 @@ def make_runner(world, scenarios: list[str]):
         prompts.append(prompt)
         return [sys.executable, str(world["agent"]), remaining.pop(0)]
 
-    runner = IssueRunner(load_project_config(world["clone"]), build_command=build_command)
+    runner = IssueRunner(
+        load_project_config(world["clone"]), build_command=build_command, build_review_command=always_approve
+    )
     return runner, prompts
 
 
@@ -340,10 +343,13 @@ def test_the_issues_command_runs_end_to_end_from_the_cli(world, monkeypatch, cap
     )
     monkeypatch.setattr(cli_issues, "check_claude_ready", lambda env: None)
     monkeypatch.setattr(cli_issues, "free_disk_problem", lambda config: None)
+    probed = []
+    monkeypatch.setattr(cli_issues, "check_claude_answers", lambda env, model: probed.append(model))
     original_init = IssueRunner.__init__
 
     def scripted_init(self, config, **kwargs):
         kwargs["build_command"] = lambda p, m, s: [sys.executable, str(world["agent"]), "implement"]
+        kwargs["build_review_command"] = always_approve
         original_init(self, config, **kwargs)
 
     monkeypatch.setattr(IssueRunner, "__init__", scripted_init)
@@ -356,7 +362,7 @@ def test_the_issues_command_runs_end_to_end_from_the_cli(world, monkeypatch, cap
         cli_issues,
         "run_planner",
         lambda config, issues, model: real_run_planner(
-            config, issues, model=model, build_command=lambda p, m, s: [sys.executable, str(planner)]
+            config, issues, model=model, build_command=lambda m: [sys.executable, str(planner)]
         ),
     )
     argv = ["backporcher", "issues", "7", "--repo", str(world["clone"])]
@@ -366,6 +372,7 @@ def test_the_issues_command_runs_end_to_end_from_the_cli(world, monkeypatch, cap
         main()
     assert exit_info.value.code == 0
     out = capsys.readouterr().out
+    assert probed == ["fable"], "preflight asks the reviewer's model before any coding"
     assert "Plan written to" in out and "starts at once" in out
     assert not gh_calls(world) or all(call[:2] != ["pr", "create"] for call in gh_calls(world)), (
         "plan-only codes nothing"

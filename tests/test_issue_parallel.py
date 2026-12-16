@@ -21,6 +21,7 @@ from src.issue_limits import FIRST_BACKOFF_SECONDS, AgentLimiter, GateSlots
 from src.issue_run import IssueRunner, Outcome
 from src.issue_scheduler import IssueScheduler
 from src.project_config import load_project_config
+from tests.fake_reviewer import always_approve
 from tests.test_issue_run import gh_calls, git, remote_branches, world  # noqa: F401 — world is a fixture
 
 #: Each issue N adds its own module, so the branches are independent.
@@ -41,8 +42,16 @@ def write(path, body):
 
 
 mark("start")
-if scenario == "implement":
+if scenario == "implement-together":
+    # Hold until four agents have started, so overlap does not depend on how
+    # busy the machine is. Run one at a time, they give up and never overlap.
+    deadline = time.monotonic() + 30
+    while open(timings).read().count(" start ") < 4 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    scenario = "implement"
+elif scenario == "implement":
     time.sleep(1.0)
+if scenario == "implement":
     write(f"src/mod_{number}.py", f"def value():\\n    return {number}\\n")
     write(
         f"tests/test_mod_{number}.py",
@@ -89,7 +98,7 @@ def scheduler_for(timed, scenarios: dict[int, list[str]], **issue_settings) -> I
         return [sys.executable, str(timed["timed"]), scenario, str(number), str(timed["timings"])]
 
     def factory(config, **kwargs):
-        return IssueRunner(config, build_command=build_command, **kwargs)
+        return IssueRunner(config, build_command=build_command, build_review_command=always_approve, **kwargs)
 
     return IssueScheduler(config, fetch=make_issue, runner_factory=factory)
 
@@ -111,7 +120,7 @@ def peak_overlap(timings: Path) -> int:
 
 def test_five_independent_issues_run_at_once_and_each_gets_its_own_pr(timed):
     numbers = [11, 12, 13, 14, 15]
-    scheduler = scheduler_for(timed, {n: ["implement"] for n in numbers})
+    scheduler = scheduler_for(timed, {n: ["implement-together"] for n in numbers})
 
     results = scheduler.run(numbers)
 

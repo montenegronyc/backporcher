@@ -27,7 +27,9 @@ def branch_name(prefix: str, number: int, title: str) -> str:
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+    return subprocess.run(
+        ["git", *args], cwd=str(cwd), capture_output=True, text=True, errors="replace", timeout=GIT_TIMEOUT_SECONDS
+    )
 
 
 def _must(result: subprocess.CompletedProcess[str], what: str) -> str:
@@ -77,6 +79,12 @@ class IssueWorktree:
 
     def log_since(self, sha: str) -> str:
         return _git(self.path, "log", "--oneline", "--no-decorate", f"{sha}..HEAD").stdout.strip()
+
+    def messages_since(self, sha: str) -> str:
+        return _must(_git(self.path, "log", "--reverse", "--format=%h %B", f"{sha}..HEAD"), "git log")
+
+    def diff_since(self, sha: str) -> str:
+        return _must(_git(self.path, "diff", "--no-ext-diff", "--no-color", f"{sha}..HEAD"), "git diff")
 
     def files_since(self, sha: str) -> list[str]:
         return _git(self.path, "diff", "--name-only", f"{sha}..HEAD").stdout.splitlines()

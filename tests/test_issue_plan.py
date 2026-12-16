@@ -6,7 +6,6 @@ and "stacked" are measured from what actually ran and what reached origin.
 
 from __future__ import annotations
 
-import json
 import sys
 
 import pytest
@@ -14,7 +13,6 @@ import pytest
 from src.issue_github import Issue
 from src.issue_order import order_issues
 from src.issue_plan import (
-    PLANNER_DENY,
     Plan,
     PlanEntry,
     PlanError,
@@ -123,7 +121,8 @@ def test_depending_on_a_later_listed_issue_cannot_deadlock():
 
 
 PLANNER_SCRIPT = """
-import json, sys
+import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(sys.stdin.read())
 print("I read the code.")
 print("```json")
 print(json.dumps({"issues": [
@@ -134,15 +133,14 @@ print("```")
 """
 
 
-def test_the_planner_is_read_only_and_its_answer_is_validated(world, tmp_path):  # noqa: F811
+def test_the_planner_sees_the_issues_and_files_and_its_answer_is_validated(world, tmp_path):  # noqa: F811
     script = tmp_path / "planner.py"
     script.write_text(PLANNER_SCRIPT)
     seen = {}
 
-    def build_command(prompt, model, settings):
-        seen["prompt"], seen["model"] = prompt, model
-        seen["settings"] = json.loads(settings.read_text())
-        return [sys.executable, str(script)]
+    def build_command(model):
+        seen["model"] = model
+        return [sys.executable, str(script), str(tmp_path / "prompt.txt")]
 
     config = load_project_config(world["clone"])
     issues = [Issue(4, "Add a", "body a", "u", "OPEN"), Issue(5, "Use a in b", "body b", "u", "OPEN")]
@@ -151,11 +149,10 @@ def test_the_planner_is_read_only_and_its_answer_is_validated(world, tmp_path): 
     assert plan.entry(5).depends_on == [4]
     assert plan.entry(4).difficulty == "trivial"
     assert plan.model == "opus" and plan.created_at
-    for tool in ("Bash", "Edit", "Write"):
-        assert tool in seen["settings"]["permissions"]["deny"]
-    assert set(PLANNER_DENY) <= set(seen["settings"]["permissions"]["deny"])
-    assert "#5: Use a in b" in seen["prompt"]
-    assert "src/text.py" in seen["prompt"], "the planner is shown the repository's files"
+    assert seen["model"] == "opus"
+    prompt = (tmp_path / "prompt.txt").read_text()
+    assert "#5: Use a in b" in prompt
+    assert "src/text.py" in prompt, "the planner is shown the repository's files"
 
 
 # MARK: - The scheduler obeys the plan

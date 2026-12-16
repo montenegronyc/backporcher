@@ -64,6 +64,10 @@ class AgentEnvironmentError(Exception):
     """The agent could not run. Stop the run; do not judge the shift."""
 
 
+class AgentRateLimited(AgentEnvironmentError):
+    """Temporarily out of capacity: wait and ask again, unless it keeps happening."""
+
+
 def is_rate_limited(exit_code: int, output: str) -> bool:
     """True when the agent stopped because the account is temporarily out of capacity."""
     if exit_code == 0:
@@ -90,8 +94,8 @@ def check_claude_ready(env: dict[str, str]) -> str | None:
     return check_claude_signed_in(env) or check_claude_answers(env)
 
 
-def check_claude_answers(env: dict[str, str]) -> str | None:
-    """Send one tiny real request. None if it is answered.
+def check_claude_answers(env: dict[str, str], model: str = PROBE_MODEL) -> str | None:
+    """Send one tiny real request to *model*. None if it is answered.
 
     Run from an empty directory, so the probe loads no project's CLAUDE.md,
     hooks or settings: it costs a few tokens and tests only the sign-in.
@@ -99,7 +103,7 @@ def check_claude_answers(env: dict[str, str]) -> str | None:
     with tempfile.TemporaryDirectory(prefix="backporcher-probe-") as empty_dir:
         try:
             result = subprocess.run(
-                ["claude", "-p", "--model", PROBE_MODEL, PROBE_PROMPT],
+                ["claude", "-p", "--model", model, PROBE_PROMPT],
                 cwd=empty_dir,
                 env=env,
                 capture_output=True,
@@ -109,12 +113,12 @@ def check_claude_answers(env: dict[str, str]) -> str | None:
         except FileNotFoundError:
             return "The `claude` CLI is not on PATH."
         except subprocess.TimeoutExpired:
-            return f"A one-word test request to `claude` got no answer within {PROBE_TIMEOUT_SECONDS}s."
+            return f"A one-word test request to `claude` ({model}) got no answer within {PROBE_TIMEOUT_SECONDS}s."
     if result.returncode == 0:
         return None
     output = (result.stdout or "") + (result.stderr or "")
     return environment_failure(result.returncode, output) or (
-        f"A one-word test request to `claude` failed (exit {result.returncode}): "
+        f"A one-word test request to `claude` ({model}) failed (exit {result.returncode}): "
         f"{output.strip().splitlines()[-1] if output.strip() else 'no output'}"
     )
 
