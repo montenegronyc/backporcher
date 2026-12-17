@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import notifications
+from .agent_health import AgentEnvironmentError, check_claude_ready
+from .constants import clean_agent_env
 from .evaluator import run_evaluation
 from .feature_model import FeatureError
 from .features import FeatureStore
@@ -149,6 +151,13 @@ class Orchestrator:
                 f"(or pass --allow-any-branch if you are certain)"
             )
 
+        # An agent that cannot sign in turns every shift into a charged no-op.
+        # Only the real CLI is checked: an injected build_command is a test.
+        if self.build_command is None and self.agent_name == "claude":
+            problem = check_claude_ready(clean_agent_env())
+            if problem:
+                raise PreflightError(problem)
+
         if not self.gate.is_tree_clean():
             dirty = self.gate._git("status", "--short").stdout.strip()
             raise PreflightError(f"Working tree is not clean. Commit or set aside first:\n{dirty[:1000]}")
@@ -157,6 +166,15 @@ class Orchestrator:
         # shift is rejected for breakage it did not cause, and every shift after
         # it too.
         baseline = self._ensure_baseline(skip_gate=skip_baseline_gate)
+        # A gate that leaves files behind (__pycache__/, target/) makes every
+        # shift look unfinished, so every shift is rejected for the gate's own
+        # mess. Found on the first real run on a fresh repo (2026-12-10).
+        if not self.gate.is_tree_clean():
+            leftovers = self.gate._git("status", "--short").stdout.strip()
+            raise PreflightError(
+                "Running the gate left files that git does not ignore, so every shift would be "
+                "rejected as unfinished. Add them to .gitignore and commit:\n" + leftovers[:1000]
+            )
         self._emit(f"Baseline is {baseline[:12]} on branch {branch}")
         return baseline
 
@@ -222,7 +240,13 @@ class Orchestrator:
                 f"(attempt {attempt}/{self.config.features.max_attempts}) — {status}"
             )
 
-            decision = self._run_one(feature, plan.model, attempt, previous_failures)
+            try:
+                decision = self._run_one(feature, plan.model, attempt, previous_failures)
+            except AgentEnvironmentError as e:
+                summary.stop_reason = f"the agent could not run: {e}"
+                self._emit(f"STOP — {summary.stop_reason} ({feature.id}'s attempt was refunded)")
+                notifications.notify_run_event("failed", f"{self.config.name}: {summary.stop_reason}")
+                break
             summary.record(decision)
             self._report(decision)
 
@@ -257,6 +281,13 @@ class Orchestrator:
             timeout=self.shift_timeout,
             log_path=self.state.state_dir / "logs" / f"{feature.id}-{attempt}.log",
         )
+
+        if result.environment_problem:
+            # Not the agent's work, so not the gate's to judge. Undo anything
+            # half-written, give the attempt back, and stop the run.
+            self.gate.rollback()
+            self.store.refund_attempt(feature.id)
+            raise AgentEnvironmentError(result.environment_problem)
 
         if result.self_reported_blocked:
             # The agent noticed the spec was wrong rather than guessing, which is

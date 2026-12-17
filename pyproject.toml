@@ -11,6 +11,12 @@ dependencies = [
     "networkx==3.6.1",
 ]
 
+# Dev tools, with ruff pinned: an unpinned ruff in CI drifted ahead of the local
+# one (0.17 began formatting Python inside Markdown) and failed every PR on
+# files nobody had touched. Bump this deliberately, then run `ruff format .`.
+[project.optional-dependencies]
+dev = ["ruff==0.15.6", "pytest", "pytest-asyncio"]
+
 [tool.setuptools.packages.find]
 include = ["src*"]
 

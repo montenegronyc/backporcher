@@ -113,6 +113,9 @@ stopping the next shift, and the self-block ordering discarding its own block.
 
 ## Phase 3 — parallelism (not built)
 
+**Superseded for issue work** by `docs/issue-to-pr-design.md` (2026-12-10),
+which plans parallel worktrees per issue, each ending in its own PR.
+
 Dependency-aware DAG scheduling over N worktrees; gate runs in the worktree;
 pass means merge to the main branch, fail means roll back that worktree only. A
 later finisher that conflicts gets rebased, and if the rebase fails its feature
@@ -121,9 +124,11 @@ gate runs on N-1.
 
 ## Phase 4 — polish (not built)
 
-`textual` TUI, `backporcher init` with build-system detection, and feeding
-`repo_intel`'s success/failure history into the agent prompt alongside the
-harness's per-feature failure log.
+`textual` TUI, and feeding `repo_intel`'s success/failure history into the
+agent prompt alongside the harness's per-feature failure log.
+(`backporcher init` with build-system detection landed 2026-12-10, along with
+per-shift permission lists, a configurable evaluator model and the sign-in
+preflight — the gaps between "ported" and "usable on another repo".)
 
 ## What is deliberately kept
 

@@ -145,7 +145,10 @@ All modules are under 300 lines where possible (hard ceiling 450).
 | `src/feature_model.py` | `Feature`, `StatusCounts`, and the difficulty ladder |
 | `src/evaluator.py` | Adversarial review; may only reopen |
 | `src/shift.py` | The shift prompt, and launching one agent |
+| `src/agent_permissions.py` | What a shift may run without asking, and what it never may |
+| `src/agent_health.py` | "The agent could not run" (sign-in, usage limit) — stop, never judge |
 | `src/project_config.py` | `backporcher.toml` |
+| `src/project_init.py` | `init`'s build-system detection; never invents a gate command |
 | `src/run_state.py` | The loop's counters, outside git |
 | `src/run_lock.py` | One run per repo |
 | `src/mac.py` | Re-exec under `caffeinate` |
@@ -156,6 +159,7 @@ All modules are under 300 lines where possible (hard ceiling 450).
 |------|---------|
 | `src/cli.py` | `main()` argparse entry point |
 | `src/cli_run.py` | `run`, `reopen`, `unblock`, `block` |
+| `src/cli_init.py` | `init` |
 | `src/cli_plan.py` | `plan`, including `--from-issues` |
 | `src/cli_tasks.py` | `status`, `fleet`, `cancel`, `cleanup` |
 | `src/cli_control.py` | `approve`, `hold`, `release`, `reject`, `edit`, `requeue`, `escalate`, `pause`, `resume` |
@@ -475,6 +479,7 @@ if this table drifts.
 
 | Document | Open it when |
 |---|---|
+| `docs/issue-to-pr-design.md` | Building the `issues` command: issues → parallel agents → reviewed, CI-green PRs; or anything about parallelism, the scheduler or the reviewer. |
 | `docs/harness-merge-plan.md` | Working on the gate, features.json, the orchestrator loop, or anything the harness merge touched. |
 | `docs/docker-install-notes.md` | Setting up or debugging the multi-agent backends. |
 | `docs/ui-design-principles.md` | Designing any Backporcher interface — the CLI tables, a future TUI. |

@@ -13,6 +13,8 @@ from .cli_control import (
     cmd_requeue,
     cmd_resume,
 )
+from .cli_init import cmd_init
+from .cli_issues import cmd_issues
 from .cli_plan import cmd_plan
 from .cli_repo import cmd_repo_add, cmd_repo_learnings, cmd_repo_list, cmd_repo_verify
 from .cli_run import cmd_block, cmd_reopen, cmd_run, cmd_unblock
@@ -44,12 +46,32 @@ def main():
     repo_learnings = repo_sub.add_parser("learnings", help="Show recorded learnings for a repo")
     repo_learnings.add_argument("name", help="Repo name")
 
+    # init
+    init_parser = sub.add_parser("init", help="Write a backporcher.toml for this repo, detecting its gate")
+    init_parser.add_argument("--repo", help="Repo root (default: the current directory)")
+    init_parser.add_argument("--force", action="store_true", help="Overwrite an existing backporcher.toml")
+
     # plan
     plan_parser = sub.add_parser("plan", help="Create or inspect the repo's feature list")
     plan_parser.add_argument("--repo", help="Repo root (default: search upward for backporcher.toml)")
     plan_parser.add_argument("--show", action="store_true", help="Show the current list instead of writing one")
     plan_parser.add_argument("--from-issues", metavar="OWNER/REPO", help="Populate from labelled GitHub issues")
     plan_parser.add_argument("--force", action="store_true", help="Overwrite an existing feature list")
+
+    # issues
+    issues_parser = sub.add_parser("issues", help="Turn each named GitHub issue into its own pull request")
+    issues_parser.add_argument("numbers", type=int, nargs="+", help="Issue numbers, worked in this order")
+    issues_parser.add_argument("--repo", help="Repo root (default: search upward for backporcher.toml)")
+    planning = issues_parser.add_mutually_exclusive_group()
+    planning.add_argument(
+        "--plan-only",
+        action="store_true",
+        help="Write backporcher/state/plan.json and stop, so you can read or edit it",
+    )
+    planning.add_argument("--replan", action="store_true", help="Ignore a saved plan for these issues and plan again")
+    planning.add_argument(
+        "--no-plan", action="store_true", help="Skip planning: every issue runs at once, each from the base branch"
+    )
 
     # run
     run_parser = sub.add_parser("run", help="Run the orchestrator loop over the feature list")
@@ -144,6 +166,10 @@ def main():
             cmd_repo_learnings(args)
         else:
             repo_parser.print_help()
+    elif args.command == "init":
+        cmd_init(args)
+    elif args.command == "issues":
+        cmd_issues(args)
     elif args.command == "plan":
         cmd_plan(args)
     elif args.command == "run":

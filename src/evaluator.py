@@ -7,7 +7,8 @@ closes, and it is why the harness ran one of these every few passing features.
 
 Three constraints make it useful rather than decorative:
 
-- It runs on the strongest model available, always. A cheap model asked to find
+- It runs on `[agents].evaluator_model` (default: Fable), never on the coder
+  ladder, and never escalated from below. A cheap model asked to find
   subtle vacuity finds none and reports everything fine, which is worse than
   not asking.
 - It can only ever REOPEN a feature. It cannot mark anything passing, cannot
@@ -30,7 +31,7 @@ from pathlib import Path
 from .constants import clean_agent_env
 from .features import FeatureStore
 from .gate import Gate
-from .project_config import MODEL_TIERS, ProjectConfig
+from .project_config import ProjectConfig
 from .prompts import EVALUATOR_PROMPT_TEMPLATE
 from .run_state import ROLE_CODER, ROLE_EVALUATOR, RunState
 
@@ -210,7 +211,7 @@ def _launch(config, state, prompt: str, agent_name: str, build_command, timeout:
     from .shift import write_agent_settings  # noqa: PLC0415
 
     settings_path = write_agent_settings(config, state.state_dir)
-    model = MODEL_TIERS[-1]  # always the strongest; see the module docstring
+    model = config.agents.evaluator_model  # never on the coder ladder; see the module docstring
 
     if build_command is None:
         command = [

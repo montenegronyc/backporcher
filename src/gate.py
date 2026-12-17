@@ -121,6 +121,38 @@ class CommandResult:
         return self.exit_code == 0
 
 
+def run_gate_command(stage: str, command: str, cwd: Path) -> CommandResult:
+    """Run one gate command in *cwd*. Exit 0 is the only pass.
+
+    Module-level so the issue runner (src/issue_run.py) judges a worktree with
+    exactly the same runner the feature loop uses.
+    """
+    log.info("gate[%s]: %s", stage, command)
+    try:
+        result = subprocess.run(
+            command,
+            shell=True,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=GATE_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return CommandResult(stage, command, -1, f"timed out after {GATE_TIMEOUT_SECONDS}s")
+    except OSError as e:
+        return CommandResult(stage, command, -1, f"could not run: {e}")
+    return CommandResult(stage, command, result.returncode, (result.stdout or "") + (result.stderr or ""))
+
+
+def run_gate(config: ProjectConfig, cwd: Path) -> CommandResult | None:
+    """Run build, then test, then lint, in *cwd*. Returns the first failure, or None."""
+    for stage, command in config.gate.all_commands():
+        result = run_gate_command(stage, command, cwd)
+        if not result.passed:
+            return result
+    return None
+
+
 class Gate:
     """Judges shifts in one repo against one `backporcher.toml`."""
 
@@ -243,29 +275,11 @@ class Gate:
 
     def run_command(self, stage: str, command: str, cwd: Path | None = None) -> CommandResult:
         """Run one gate command from the repo root. Exit 0 is the only pass."""
-        log.info("gate[%s]: %s", stage, command)
-        try:
-            result = subprocess.run(
-                command,
-                shell=True,
-                cwd=str(cwd or self.repo_root),
-                capture_output=True,
-                text=True,
-                timeout=GATE_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired:
-            return CommandResult(stage, command, -1, f"timed out after {GATE_TIMEOUT_SECONDS}s")
-        except OSError as e:
-            return CommandResult(stage, command, -1, f"could not run: {e}")
-        return CommandResult(stage, command, result.returncode, (result.stdout or "") + (result.stderr or ""))
+        return run_gate_command(stage, command, cwd or self.repo_root)
 
     def run_gate_commands(self, cwd: Path | None = None) -> CommandResult | None:
         """Run build, then test, then lint. Returns the first failure, or None."""
-        for stage, command in self.config.gate.all_commands():
-            result = self.run_command(stage, command, cwd=cwd)
-            if not result.passed:
-                return result
-        return None
+        return run_gate(self.config, cwd or self.repo_root)
 
     # MARK: - Judging a shift
 
